@@ -57,7 +57,7 @@ can pass the 4 GiB a 32-bit program gets.
   Shift with comma or period (10 s) and Ctrl with them (1 min). The box on the
   right takes a time from the start (`1:02:30`, or `62:30`) or a tick (`t123`,
   or `123`), and Enter lands there. Speed: the speed menu beside it.
-- **Free camera:** drag, or WASD or the arrows; PageUp and PageDown change level;
+- **Free camera:** drag, or hold WASD or the arrows (Shift for faster); PageUp and PageDown change level;
   the wheel zooms from 0.5x to 8x around the cursor. It draws through the
   game's own plane masters, built in (see The free camera's planes, below).
 - **player planes:** shows only for a game with built-in planes. It makes the

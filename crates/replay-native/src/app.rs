@@ -68,6 +68,8 @@ const FINE_SPAN_MS: f64 = 120_000.0;
 /// Zoom's log-step per scroll point: a 40 point notch is about 1.25x. egui
 /// spreads a notch over several frames, so a fixed step per frame overshoots.
 const ZOOM_SPEED: f32 = 1.0 / 180.0;
+/// How fast the arrow keys and WASD pan the free camera across the screen
+const PAN_POINTS_PER_SECOND: f32 = 640.0;
 /// Where the ckey key is saved; the browser viewer's own name for it, so the
 /// two share one on the same origin.
 const KEY_STORAGE: &str = "replay-ckey-key";
@@ -421,6 +423,12 @@ struct App {
 	/// The zoom the wheel asked for, which pixel perfect rounds down from.
 	zoom_wish: f32,
 	zoom_modes_dirty: bool,
+	/// The way each axis was panning last frame, -1, 0 or 1.
+	pan_dirs: [f32; 2],
+	/// The tile centre each axis glides on to once its key is let go.
+	pan_targets: [Option<f32>; 2],
+	/// The speed the glide finishes at, tiles a second.
+	pan_speed: f32,
 	/// The recording's game has built-in planes (`planecube.rs`).
 	has_cube: bool,
 	/// The fine slider's middle, held while the pointer is down on it so the
@@ -588,6 +596,9 @@ impl App {
 			pixel_perfect: zoom_modes.as_bytes().get(1) == Some(&b'1'),
 			zoom_wish: args.zoom.unwrap_or(1.0),
 			zoom_modes_dirty: false,
+			pan_dirs: [0.0; 2],
+			pan_targets: [None; 2],
+			pan_speed: 0.0,
 			has_cube: false,
 			fine_center: None,
 			goto: String::new(),
@@ -1247,6 +1258,7 @@ impl App {
 			let delta = response.drag_delta();
 			if delta != egui::Vec2::ZERO {
 				self.cam.follow = None;
+				self.pan_targets = [None; 2];
 				self.cam.x -= delta.x / (self.cam.zoom * tile);
 				self.cam.y += delta.y / (self.cam.zoom * tile);
 			}
@@ -1318,13 +1330,50 @@ impl App {
 			([Key::ArrowUp, Key::W], (0.0, 1.0)),
 			([Key::ArrowDown, Key::S], (0.0, -1.0)),
 		];
+		let mut panned = false;
+		let points_per_tile = self.cam.zoom * tile;
 		ui.input(|i| {
+			let mut pan = egui::Vec2::ZERO;
 			for (keys, (dx, dy)) in pans {
-				if keys.iter().any(|&key| i.key_pressed(key)) {
-					self.cam.follow = None;
-					self.cam.x += dx;
-					self.cam.y += dy;
+				if keys.iter().any(|&key| i.key_down(key)) {
+					pan += egui::vec2(dx, dy);
 				}
+			}
+			let dt = i.stable_dt.min(0.1);
+			if pan != egui::Vec2::ZERO {
+				let speed = PAN_POINTS_PER_SECOND / points_per_tile
+					* if i.modifiers.shift { 3.0 } else { 1.0 };
+				let step = pan.normalized() * speed * dt;
+				self.cam.follow = None;
+				self.cam.x += step.x;
+				self.cam.y += step.y;
+				self.pan_speed = speed;
+				panned = true;
+			}
+			// an axis let go glides on to the next tile centre ahead, as a ghost's step finishes
+			let (dirs, pos) = ([pan.x, pan.y], [&mut self.cam.x, &mut self.cam.y]);
+			for (axis, pos) in pos.into_iter().enumerate() {
+				let was = self.pan_dirs[axis];
+				if dirs[axis] != 0.0 {
+					self.pan_targets[axis] = None;
+				} else if was != 0.0 && self.cam.follow.is_none() {
+					self.pan_targets[axis] = Some(tile_centre_ahead(*pos, was));
+				}
+				if let Some(target) = self.pan_targets[axis] {
+					let left = target - *pos;
+					let step = self.pan_speed * dt;
+					if left.abs() <= step {
+						*pos = target;
+						self.pan_targets[axis] = None;
+					} else {
+						*pos += step.copysign(left);
+						panned = true;
+					}
+				}
+			}
+			self.pan_dirs = dirs;
+			if self.cam.follow.is_some() {
+				self.pan_targets = [None; 2];
 			}
 			if i.key_pressed(Key::PageUp) {
 				self.cam.follow = None;
@@ -1366,6 +1415,9 @@ impl App {
 				}
 			}
 		});
+		if panned {
+			ui.ctx().request_repaint();
+		}
 	}
 
 	#[cfg(not(target_arch = "wasm32"))]
@@ -1556,10 +1608,12 @@ impl App {
 			{
 				self.cam.zoomed = false;
 			}
-			let lock = ui.toggle_value(&mut self.lock_fit, "lock fit").on_hover_text(
-				"While following, keep the zoom fitted to the player's screen, with the chat taking \
+			let lock = ui
+				.toggle_value(&mut self.lock_fit, "lock fit")
+				.on_hover_text(
+					"While following, keep the zoom fitted to the player's screen, with the chat taking \
 				 the rest of the width",
-			);
+				);
 			let pixels = ui
 				.toggle_value(&mut self.pixel_perfect, "pixel perfect")
 				.on_hover_text("Zoom only to whole screen pixels per map pixel");
@@ -1962,8 +2016,7 @@ impl App {
 		if let Some(active) = &self.live_export {
 			ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
 			if let Some((blit, (vw, vh))) = *active.preview.lock()
-				&& vw > 0.0
-				&& vh > 0.0
+				&& vw > 0.0 && vh > 0.0
 			{
 				let scale = (rect.width() / vw).min(rect.height() / vh).max(0.01);
 				let fitted = egui::Vec2::new(vw * scale, vh * scale);
@@ -2071,19 +2124,22 @@ impl App {
 		}
 		self.maptext.prepare(list, &self.icons.slots);
 		self.atlas.begin_frame();
-		let mut composed = compose::walk(list, Env {
-			frame,
-			view: shown_box,
-			icons: &self.icons.slots,
-			atlas: &mut self.atlas,
-			world,
-			maptext: &self.maptext,
-			particles: &mut self.particles,
-			now,
-			background: [0.0, 0.0, 0.0, 1.0],
-			tile: (tile, tile),
-			offset: &offset,
-		});
+		let mut composed = compose::walk(
+			list,
+			Env {
+				frame,
+				view: shown_box,
+				icons: &self.icons.slots,
+				atlas: &mut self.atlas,
+				world,
+				maptext: &self.maptext,
+				particles: &mut self.particles,
+				now,
+				background: [0.0, 0.0, 0.0, 1.0],
+				tile: (tile, tile),
+				offset: &offset,
+			},
+		);
 		self.picks = std::mem::take(&mut composed.picks);
 		self.pick_box = shown_box;
 		self.stats
@@ -2118,11 +2174,13 @@ impl App {
 			frame,
 			uploads: std::mem::take(&mut self.atlas.uploads),
 		};
-		ui.painter()
-			.add(egui_wgpu::Callback::new_paint_callback(rect, MapCallback {
+		ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+			rect,
+			MapCallback {
 				job: Mutex::new(Some(job)),
 				blit,
-			}));
+			},
+		));
 	}
 
 	/// A closed panel gets no updates and catches up when it opens.
@@ -2159,7 +2217,8 @@ impl App {
 					.and_then(|shown| self.ticks.get(shown.index))
 					.map_or(0, |tick| tick.seq);
 				let ckey = self.cam.follow.as_deref();
-				let title = ckey.map_or_else(|| "everyone".to_owned(), |ckey| self.aliases.label(ckey));
+				let title =
+					ckey.map_or_else(|| "everyone".to_owned(), |ckey| self.aliases.label(ckey));
 				self.chat
 					.update(tick, ckey, &title, &self.ticks, &mut self.icons)
 			}
@@ -2262,8 +2321,7 @@ impl App {
 					);
 					ui.end_row();
 					if (user.lost_focus() || pass.lost_focus())
-						&& enter
-						&& !prompt.url.trim().is_empty()
+						&& enter && !prompt.url.trim().is_empty()
 					{
 						submit = true;
 					}
@@ -2424,8 +2482,11 @@ impl App {
 		let Some(client) = shown.world.clients.iter().find(|c| c.ckey == follow) else {
 			return;
 		};
-		self.neko
-			.check_trigger(client, &self.aliases.label(&client.ckey), ctx.content_rect());
+		self.neko.check_trigger(
+			client,
+			&self.aliases.label(&client.ckey),
+			ctx.content_rect(),
+		);
 	}
 }
 
@@ -2568,7 +2629,9 @@ impl eframe::App for App {
 			let bit = |on: bool| if on { '1' } else { '0' };
 			storage.set_string(
 				ZOOM_STORAGE,
-				[bit(self.lock_fit), bit(self.pixel_perfect)].iter().collect(),
+				[bit(self.lock_fit), bit(self.pixel_perfect)]
+					.iter()
+					.collect(),
 			);
 			storage.flush();
 			self.zoom_modes_dirty = false;
@@ -2701,11 +2764,29 @@ mod zoom_tests {
 	use super::pixel_perfect;
 
 	#[test]
+	fn tile_centre_ahead_goes_the_way_it_moved() {
+		use super::tile_centre_ahead;
+		assert_eq!(tile_centre_ahead(10.6, 1.0), 11.5);
+		assert_eq!(tile_centre_ahead(10.6, -1.0), 10.5);
+		assert_eq!(tile_centre_ahead(10.5, 1.0), 10.5);
+		assert_eq!(tile_centre_ahead(10.4, -1.0), 9.5);
+	}
+
+	#[test]
 	fn pixel_perfect_rounds_down_to_whole_device_pixels() {
 		assert_eq!(pixel_perfect(2.7, 1.0), 2.0);
 		assert_eq!(pixel_perfect(1.6, 2.0), 1.5);
 		assert_eq!(pixel_perfect(3.0, 1.0), 3.0);
 		assert_eq!(pixel_perfect(0.7, 1.0), 0.5);
 		assert_eq!(pixel_perfect(0.3, 1.0), 0.25);
+	}
+}
+
+/// The first tile centre at or past `pos` going the way `dir` points (centres sit at `n + 0.5`).
+fn tile_centre_ahead(pos: f32, dir: f32) -> f32 {
+	if dir > 0.0 {
+		(pos - 0.5).ceil() + 0.5
+	} else {
+		(pos - 0.5).floor() + 0.5
 	}
 }
