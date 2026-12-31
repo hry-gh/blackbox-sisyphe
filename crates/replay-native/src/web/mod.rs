@@ -20,8 +20,8 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use web_sys::{HtmlCanvasElement, MessageEvent, Window};
 
 /// The URL parameters the old page takes, as the command line's flags.
-const FLAGS: [&str; 8] = [
-	"browse", "tick", "ms", "rect", "z", "follow", "zoom", "tile",
+const FLAGS: [&str; 9] = [
+	"browse", "tick", "ms", "rect", "z", "follow", "zoom", "tile", "unseal",
 ];
 /// Parameters with no value: there or not.
 const SWITCHES: [&str; 3] = ["paused", "stats", "night-vision"];

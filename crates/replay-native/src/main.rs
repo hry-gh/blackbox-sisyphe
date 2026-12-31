@@ -92,6 +92,10 @@ pub struct Args {
 	/// The ckey to follow.
 	#[arg(long)]
 	pub follow: Option<String>,
+	/// A server that opens a hidden-ckey recording's aliases with the key it
+	/// holds, so the viewer never has the key (`aliases.rs`).
+	#[arg(long)]
+	pub unseal: Option<String>,
 	/// The free camera draws through a player's own plane masters instead of
 	/// the game's built-in ones, as the page's player planes box does.
 	#[arg(long)]

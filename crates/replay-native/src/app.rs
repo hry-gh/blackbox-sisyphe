@@ -319,6 +319,8 @@ struct App {
 	ckeys: Vec<String>,
 	/// The file's hidden ckeys and what the key box has opened.
 	aliases: Aliases,
+	/// `--unseal`: the server that opens the aliases.
+	unseal: Option<String>,
 	/// The last ckey key that worked, tried first on every anonymized file.
 	saved_key: Option<String>,
 	/// A key that just worked, written to storage on the next frame.
@@ -478,7 +480,8 @@ impl App {
 			ticks: Vec::new(),
 			tick_ms: 100.0,
 			ckeys: Vec::new(),
-			aliases: Aliases::default(),
+			aliases: Aliases::new(args.unseal.clone(), wake.clone()),
+			unseal: args.unseal.clone(),
 			saved_key: cc
 				.storage
 				.and_then(|storage| storage.get_string(KEY_STORAGE)),
@@ -744,7 +747,7 @@ impl App {
 		self.maptext = Maptext::default();
 		self.ticks.clear();
 		self.ckeys.clear();
-		self.aliases = Aliases::default();
+		self.aliases = Aliases::new(self.unseal.clone(), self.wake.clone());
 		self.done = false;
 		self.failed = None;
 		self.notes.clear();
@@ -1437,7 +1440,7 @@ impl App {
 			if !self.show_players {
 				let following = self.cam.follow.clone().map_or_else(
 					|| "free camera".to_owned(),
-					|ckey| self.aliases.label(&ckey).to_owned(),
+					|ckey| self.aliases.label(&ckey),
 				);
 				// clicking the search box or checkbox must not count as picking
 				// an entry
@@ -2065,9 +2068,9 @@ impl App {
 					.and_then(|shown| self.ticks.get(shown.index))
 					.map_or(0, |tick| tick.seq);
 				let ckey = self.cam.follow.as_deref();
-				let title = ckey.map_or("everyone", |ckey| self.aliases.label(ckey));
+				let title = ckey.map_or_else(|| "everyone".to_owned(), |ckey| self.aliases.label(ckey));
 				self.chat
-					.update(tick, ckey, title, &self.ticks, &mut self.icons)
+					.update(tick, ckey, &title, &self.ticks, &mut self.icons)
 			}
 			None => Vec::new(),
 		};
@@ -2331,7 +2334,7 @@ impl App {
 			return;
 		};
 		self.neko
-			.check_trigger(client, self.aliases.label(&client.ckey), ctx.content_rect());
+			.check_trigger(client, &self.aliases.label(&client.ckey), ctx.content_rect());
 	}
 }
 
