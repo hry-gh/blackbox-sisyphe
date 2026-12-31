@@ -1,8 +1,9 @@
-//! The plane masters and relays tgstation's family builds for a player's main
-//! HUD (`code/_onclick/hud/rendering/`), for the free camera to draw through
-//! instead of a borrowed player's, and for a tick with no screen recorded. A
-//! port of `tools/replay-viewer/planecube.mjs` and its `cubes/`, with the
-//! Monkestation table brought up to Monkestation master.
+//! The plane masters and relays tgstation's family and CM-SS13 build for a
+//! player's main HUD (`code/_onclick/hud/rendering/`), for the free camera to
+//! draw through instead of a borrowed player's, and for a tick with no screen
+//! recorded. A port of `tools/replay-viewer/planecube.mjs` and its `cubes/`,
+//! with the Monkestation table brought up to Monkestation master and CM-SS13's
+//! added.
 
 use crate::{
 	drawlist::{AF_KEEP_TOGETHER, AF_NO_CLIENT_COLOR, AF_PLANE_MASTER},
@@ -16,10 +17,13 @@ const BLEND_DEFAULT: u8 = 0;
 const BLEND_OVERLAY: u8 = 1;
 const BLEND_ADD: u8 = 2;
 const BLEND_MULTIPLY: u8 = 4;
+const FILTER_BLUR: u8 = 1;
 const FILTER_OUTLINE: u8 = 2;
 const FILTER_DROP_SHADOW: u8 = 3;
 const FILTER_ALPHA: u8 = 7;
+const FILTER_DISPLACE: u8 = 8;
 const FILTER_COLOR: u8 = 9;
+const FILTER_ANGULAR_BLUR: u8 = 11;
 const FILTER_BLOOM: u8 = 14;
 const MASK_INVERSE: u16 = 1;
 const OUTLINE_SQUARE: u16 = 2;
@@ -106,20 +110,35 @@ fn row(name: &'static str, plane: i32) -> Row {
 	}
 }
 
+/// A screen object the game gives every player on one of its planes (CM's
+/// lighting backdrops). It borrows the icon of an appearance already on that
+/// plane in one of `states`, which the color then paints over.
+struct Backdrop {
+	plane: i32,
+	layer: f32,
+	rgba: u32,
+	blend: u8,
+	states: &'static [&'static str],
+}
+
 pub struct Cube {
 	/// LOWEST_EVER_PLANE: a plane below it belongs to a lower deck.
 	pub lowest: i32,
 	/// PLANE_RANGE.
 	range: i32,
 	default_relays: &'static [i32],
-	/// The master and transparent plates, which stack the decks.
+	/// The master plate, and the transparent plate that stacks the decks onto
+	/// it in a game with more than one.
 	master: i32,
-	transparent: i32,
+	transparent: Option<i32>,
 	/// Gets the light cutoff pair.
-	lighting_plate: i32,
-	/// The plane the borrowed screen's parallax sits on.
-	parallax: i32,
+	lighting_plates: &'static [i32],
+	/// The plane the borrowed screen's parallax sits on, in a game with one.
+	parallax: Option<i32>,
+	/// Where a plane's relay sits on its plate (`relay_render_to_plane`).
+	relay_layer: fn(i32) -> f32,
 	rows: Vec<Row>,
+	backdrops: Vec<Backdrop>,
 }
 
 /// The cube for the game the recording names, None for a game nobody wrote one
@@ -127,9 +146,11 @@ pub struct Cube {
 pub fn cube(codebase: &str) -> Option<&'static Cube> {
 	static TGSTATION: LazyLock<Cube> = LazyLock::new(tgstation);
 	static MONKESTATION: LazyLock<Cube> = LazyLock::new(monkestation);
+	static CMSS13: LazyLock<Cube> = LazyLock::new(cmss13);
 	match codebase {
 		"tgstation" => Some(&*TGSTATION),
 		"monkestation" => Some(&*MONKESTATION),
+		"cmss13" => Some(&*CMSS13),
 		_ => None,
 	}
 }
@@ -176,6 +197,28 @@ fn bloom(threshold: u32, size: f32, offset: f32) -> Filter {
 	}
 }
 
+fn blur(size: f32) -> Filter {
+	Filter {
+		values: [size, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+		..filter(FILTER_BLUR)
+	}
+}
+
+fn angular_blur(x: f32, y: f32, size: f32) -> Filter {
+	Filter {
+		values: [size, 0.0, x, y, 0.0, 0.0, 0.0],
+		..filter(FILTER_ANGULAR_BLUR)
+	}
+}
+
+fn displace(render_source: &str, size: f32) -> Filter {
+	Filter {
+		values: [size, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+		render_source: render_source.as_bytes().to_vec(),
+		..filter(FILTER_DISPLACE)
+	}
+}
+
 fn alpha_mask(render_source: &str, flags: u16) -> Filter {
 	Filter {
 		render_source: render_source.as_bytes().to_vec(),
@@ -203,10 +246,20 @@ pub fn light_cutoff(cutoff: f32) -> [Filter; 2] {
 }
 
 /// Whether a plane master name is a lighting plate (`"Lighting plate"` or
-/// `"Lighting plate #<deck>"`), matching both built-in cubes and recorded
-/// tgstation / Monkestation screens across all decks.
+/// `"Lighting plate #<deck>"`, and CM's two lighting plane masters), matching
+/// the built-in cubes and recorded tgstation / Monkestation / CM screens across
+/// all decks.
 pub fn is_lighting_plate(name: &str) -> bool {
-	name == "Lighting plate" || name.starts_with("Lighting plate #")
+	[
+		"Lighting plate",
+		"lighting plane master",
+		"exterior lighting plane master",
+	]
+	.iter()
+	.any(|base| {
+		name.strip_prefix(base)
+			.is_some_and(|rest| rest.is_empty() || rest.starts_with(" #"))
+	})
 }
 
 fn retarget(name: &str, deck: i32) -> String {
@@ -314,7 +367,10 @@ pub fn add(world: &mut World, cube: &Cube, cutoff: f32, looks: &mut Looks) {
 		world
 			.get(kind, id)
 			.and_then(|thing| world.appearances.get(&thing.app))
-			.is_some_and(|look| (look.plane - cube.parallax).rem_euclid(cube.range) == 0)
+			.is_some_and(|look| {
+				cube.parallax
+					.is_some_and(|parallax| (look.plane - parallax).rem_euclid(cube.range) == 0)
+			})
 	});
 	let below = |row_fixed: bool, plane: i32, deck: i32| {
 		if row_fixed {
@@ -375,8 +431,11 @@ pub fn add(world: &mut World, cube: &Cube, cutoff: f32, looks: &mut Looks) {
 			// a lower deck's finished picture goes onto the transparent plate
 			// of the deck above instead of the screen (the master plate's
 			// offset_change)
-			if deck > 0 && row.plane == cube.master {
-				relays = vec![relay(below(false, cube.transparent, deck - 1))];
+			if deck > 0
+				&& row.plane == cube.master
+				&& let Some(transparent) = cube.transparent
+			{
+				relays = vec![relay(below(false, transparent, deck - 1))];
 			}
 			if deck == 0 && row.mirror {
 				relays.extend((1..=depth).map(|to| Relay {
@@ -392,7 +451,7 @@ pub fn add(world: &mut World, cube: &Cube, cutoff: f32, looks: &mut Looks) {
 				}
 				None => None,
 			};
-			let cutoff_pair = (row.plane == cube.lighting_plate && cutoff > 0.0)
+			let cutoff_pair = (cube.lighting_plates.contains(&row.plane) && cutoff > 0.0)
 				.then(|| light_cutoff(cutoff))
 				.into_iter()
 				.flatten();
@@ -440,15 +499,34 @@ pub fn add(world: &mut World, cube: &Cube, cutoff: f32, looks: &mut Looks) {
 					cm: relay.color,
 					// (a lower plane's relays under a higher one's on the same
 					// plate)
-					layer: relay
-						.layer
-						.unwrap_or((plane + (cube.lowest * 30).abs()) as f32),
+					layer: relay.layer.unwrap_or((cube.relay_layer)(plane)),
 					blend_mode: relay.blend.or(row.blend_override).unwrap_or(row.blend),
 					render_source: target.clone(),
 					..screen_look(name, relay.plane, aflags, "1,1")
 				});
 			}
 		}
+	}
+
+	// (scaled past the whole map from wherever the camera's centre is)
+	let scale = 2.0 * world.map.0.max(world.map.1) as f32 + 2.0;
+	for backdrop in &cube.backdrops {
+		let Some((icon, state)) = world.appearances.values().find_map(|look| {
+			(look.plane == backdrop.plane && backdrop.states.contains(&&*look.icon_state))
+				.then(|| Some((look.icon?, look.icon_state.clone())))
+				.flatten()
+		}) else {
+			continue;
+		};
+		add(world, Look {
+			icon: Some(icon),
+			icon_state: state,
+			layer: backdrop.layer,
+			rgba: backdrop.rgba,
+			blend_mode: backdrop.blend,
+			transform: Some([scale, 0.0, 0.0, 0.0, scale, 0.0]),
+			..screen_look("", backdrop.plane, 0, "CENTER")
+		});
 	}
 }
 
@@ -867,10 +945,12 @@ fn family_cube(rows: Vec<Row>) -> Cube {
 		range: PLANE_RANGE,
 		default_relays: &[RENDER_PLANE_UNLIT_GAME],
 		master: RENDER_PLANE_MASTER,
-		transparent: RENDER_PLANE_TRANSPARENT,
-		lighting_plate: RENDER_PLANE_LIGHTING,
-		parallax: PLANE_SPACE_PARALLAX,
+		transparent: Some(RENDER_PLANE_TRANSPARENT),
+		lighting_plates: &[RENDER_PLANE_LIGHTING],
+		parallax: Some(PLANE_SPACE_PARALLAX),
+		relay_layer: |plane| (plane + (LOWEST_EVER_PLANE * 30).abs()) as f32,
 		rows,
+		backdrops: Vec::new(),
 	}
 }
 
@@ -916,6 +996,226 @@ fn monkestation() -> Cube {
 	family_cube(rows)
 }
 
+/// CM-SS13's planes (`__DEFINES/layers.dm`). CM draws open space on planes of
+/// its own above LOWEST_EVER_PLANE, so it has only the one deck.
+mod cm_planes {
+	pub const LOWEST_EVER_PLANE: i32 = -200;
+	pub const OPEN_SPACE_PLANE_START: i32 = -9;
+	pub const OPEN_SPACE_PLANE_END: i32 = -20;
+	pub const OPENSPACE_BACKDROP_PLANE: i32 = -8;
+	pub const FLOOR_PLANE: i32 = -7;
+	pub const GAME_PLANE: i32 = -5;
+	pub const ABOVE_GAME_PLANE: i32 = -4;
+	pub const SEETHROUGH_PLANE: i32 = -3;
+	pub const ROOF_PLANE: i32 = -2;
+	pub const BLACKNESS_PLANE: i32 = 0;
+	pub const ABOVE_BLACKNESS_PLANE: i32 = 1;
+	pub const ABOVE_BLACKNESS_BACKDROP_PLANE: i32 = 2;
+	pub const DISPLACEMENT_PLATE_RENDER_LAYER: i32 = 10;
+	pub const GHOST_PLANE: i32 = 80;
+	pub const EMISSIVE_PLANE: i32 = 90;
+	pub const LIGHTING_PLANE: i32 = 100;
+	pub const EXTERIOR_LIGHTING_PLANE: i32 = 101;
+	pub const DROPSHIP_ROOF_PLANE: i32 = 102;
+	pub const NVG_PLANE: i32 = 110;
+	pub const O_LIGHTING_VISUAL_PLANE: i32 = 120;
+	pub const ABOVE_LIGHTING_PLANE: i32 = 150;
+	pub const RUNECHAT_PLANE: i32 = 501;
+	pub const FULLSCREEN_PLANE: i32 = 900;
+	pub const RENDER_PLANE_GAME: i32 = 990;
+	pub const RENDER_PLANE_NON_GAME: i32 = 995;
+	pub const RENDER_PLANE_MASTER: i32 = 999;
+	pub const HUD_PLANE: i32 = 1000;
+	pub const ABOVE_HUD_PLANE: i32 = 1100;
+	pub const TACMAP_PLANE: i32 = 1149;
+	pub const CINEMATIC_PLANE: i32 = 1200;
+	pub const ESCAPE_MENU_PLANE: i32 = 1300;
+	pub const EMISSIVE_RENDER_TARGET: &str = "*EMISSIVE_PLANE";
+	pub const O_LIGHTING_VISUAL_RENDER_TARGET: &str = "O_LIGHT_VISUAL_PLANE";
+	pub const DISPLACEMENT_PLATE_RENDER_TARGET: &str = "*DISPLACEMENT_PLATE_RENDER_TARGET";
+	pub const BACKGROUND_LAYER: f32 = 20000.0;
+	pub const LIGHTING_BACKPLANE_LAYER: f32 = 14.5;
+	pub const LIGHTING_PRIMARY_DIMMER_LAYER: f32 = 15.1;
+}
+
+/// CM-SS13 at b06ea74a5f3: every plane master `/datum/hud/New` builds, with
+/// ambient occlusion on (the default preference), no sun on the lighting
+/// backdrop (pre-round, indoors or off the ground level), and the dropship
+/// roof shown.
+///
+/// Every turf CM lights carries a `lighting_object.dmi` underlay on the
+/// lighting plane: "transparent" is opaque white, "dark" opaque black. The two
+/// fullscreen backdrops `lighting/backdrop()` adds sit with them: one black at
+/// alpha 60 under everything (BACKGROUND_LAYER), where no turf covers it, and
+/// one added in black above the turfs, which makes the whole plate opaque so
+/// that an uncovered pixel multiplies the game black.
+fn cmss13() -> Cube {
+	use cm_planes::*;
+	let lighting_filters = || {
+		vec![
+			alpha_mask(EMISSIVE_RENDER_TARGET, MASK_INVERSE),
+			alpha_mask(O_LIGHTING_VISUAL_RENDER_TARGET, MASK_INVERSE),
+		]
+	};
+	let backdrop_shadow = |size| drop_shadow(1.0, -1.0, size, AO_SHADOW);
+	let mut rows = vec![
+		Row {
+			blend: BLEND_MULTIPLY,
+			filters: vec![
+				backdrop_shadow(-10.0),
+				backdrop_shadow(-15.0),
+				backdrop_shadow(-20.0),
+			],
+			..row("open space plane master", OPENSPACE_BACKDROP_PLANE)
+		},
+		row("floor plane master", FLOOR_PLANE),
+		Row {
+			filters: vec![drop_shadow(0.0, -2.0, 4.0, AO_SHADOW)],
+			..row("game world plane master", GAME_PLANE)
+		},
+		row("above game world plane master", ABOVE_GAME_PLANE),
+		row("see-through plane", SEETHROUGH_PLANE),
+		row("roof plane master", ROOF_PLANE),
+		Row {
+			blend: BLEND_MULTIPLY,
+			..row("darkness plane master", BLACKNESS_PLANE)
+		},
+		Row {
+			filters: vec![angular_blur(0.0, 0.0, 0.3)],
+			..row("above blackness plane master", ABOVE_BLACKNESS_PLANE)
+		},
+		Row {
+			blend: BLEND_MULTIPLY,
+			alpha: 125,
+			filters: vec![drop_shadow(1.0, -1.0, -20.0, AO_SHADOW)],
+			..row(
+				"above blackness backdrop plane master",
+				ABOVE_BLACKNESS_BACKDROP_PLANE,
+			)
+		},
+		Row {
+			target: Some(DISPLACEMENT_PLATE_RENDER_TARGET),
+			relays: Some(&[]),
+			..row("displacement plane", DISPLACEMENT_PLATE_RENDER_LAYER)
+		},
+		Row {
+			relays: Some(&[RENDER_PLANE_NON_GAME]),
+			..row("ghost plane master", GHOST_PLANE)
+		},
+		Row {
+			target: Some(EMISSIVE_RENDER_TARGET),
+			relays: Some(&[]),
+			filters: vec![color_filter(EM_MASK_MATRIX)],
+			..row("emissive plane master", EMISSIVE_PLANE)
+		},
+		Row {
+			blend_override: Some(BLEND_MULTIPLY),
+			filters: lighting_filters(),
+			..row("lighting plane master", LIGHTING_PLANE)
+		},
+		Row {
+			blend_override: Some(BLEND_MULTIPLY),
+			filters: lighting_filters(),
+			..row("exterior lighting plane master", EXTERIOR_LIGHTING_PLANE)
+		},
+		row("dropship roof plane master", DROPSHIP_ROOF_PLANE),
+		Row {
+			blend_override: Some(BLEND_MULTIPLY),
+			..row("NVG plane", NVG_PLANE)
+		},
+		Row {
+			target: Some(O_LIGHTING_VISUAL_RENDER_TARGET),
+			blend: BLEND_MULTIPLY,
+			blend_override: Some(BLEND_MULTIPLY),
+			..row(
+				"overlight light visual plane master",
+				O_LIGHTING_VISUAL_PLANE,
+			)
+		},
+		row("above lighting plane master", ABOVE_LIGHTING_PLANE),
+		Row {
+			relays: Some(&[RENDER_PLANE_NON_GAME]),
+			filters: vec![drop_shadow(0.0, -2.0, 4.0, AO_SHADOW)],
+			..row("runechat plane master", RUNECHAT_PLANE)
+		},
+		Row {
+			relays: Some(&[RENDER_PLANE_NON_GAME]),
+			..row("fullscreen alert plane", FULLSCREEN_PLANE)
+		},
+		Row {
+			relays: Some(&[RENDER_PLANE_MASTER]),
+			filters: vec![displace(DISPLACEMENT_PLATE_RENDER_TARGET, 10.0)],
+			..row("game rendering plate", RENDER_PLANE_GAME)
+		},
+		Row {
+			relays: Some(&[RENDER_PLANE_MASTER]),
+			..row("non-game rendering plate", RENDER_PLANE_NON_GAME)
+		},
+		Row {
+			relays: Some(&[]),
+			..row("master rendering plate", RENDER_PLANE_MASTER)
+		},
+		Row {
+			relays: Some(&[RENDER_PLANE_NON_GAME]),
+			..row("HUD plane", HUD_PLANE)
+		},
+		Row {
+			relays: Some(&[RENDER_PLANE_NON_GAME]),
+			..row("above HUD plane", ABOVE_HUD_PLANE)
+		},
+		Row {
+			relays: Some(&[]),
+			..row("minimap plane", TACMAP_PLANE)
+		},
+		Row {
+			relays: Some(&[RENDER_PLANE_NON_GAME]),
+			..row("cinematic plane", CINEMATIC_PLANE)
+		},
+		Row {
+			relays: Some(&[]),
+			..row("Escape Menu", ESCAPE_MENU_PLANE)
+		},
+	];
+	// (the names must differ: each makes its own render target)
+	rows.extend(
+		(0..=OPEN_SPACE_PLANE_START - OPEN_SPACE_PLANE_END).map(|offset| Row {
+			filters: vec![blur(0.5 + 0.25 * (offset + 1) as f32)],
+			..row(
+				Box::leak(format!("open space plane {offset}").into_boxed_str()),
+				OPEN_SPACE_PLANE_START - offset,
+			)
+		}),
+	);
+	let lit = &["transparent", "dark"];
+	Cube {
+		lowest: LOWEST_EVER_PLANE,
+		range: 10_000,
+		default_relays: &[RENDER_PLANE_GAME],
+		master: RENDER_PLANE_MASTER,
+		transparent: None,
+		lighting_plates: &[LIGHTING_PLANE, EXTERIOR_LIGHTING_PLANE],
+		parallax: None,
+		relay_layer: |plane| (plane + LOWEST_EVER_PLANE.abs()) as f32 * 0.5,
+		rows,
+		backdrops: vec![
+			Backdrop {
+				plane: LIGHTING_PLANE,
+				layer: BACKGROUND_LAYER + LIGHTING_PRIMARY_DIMMER_LAYER,
+				rgba: 0x3C00_0000,
+				blend: BLEND_OVERLAY,
+				states: lit,
+			},
+			Backdrop {
+				plane: LIGHTING_PLANE,
+				layer: LIGHTING_BACKPLANE_LAYER,
+				rgba: 0xFF00_0000,
+				blend: BLEND_ADD,
+				states: lit,
+			},
+		],
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -930,6 +1230,46 @@ mod tests {
 		assert!(!is_lighting_plate("Light Mask #0"));
 		assert!(!is_lighting_plate("Above lighting #0"));
 		assert!(!is_lighting_plate(""));
+		assert!(is_lighting_plate("lighting plane master"));
+		assert!(is_lighting_plate("lighting plane master #0"));
+		assert!(is_lighting_plate("exterior lighting plane master #0"));
+		assert!(!is_lighting_plate("lighting plane masters"));
+		assert!(!is_lighting_plate("overlight light visual plane master #0"));
+	}
+
+	#[test]
+	fn every_render_source_names_a_target() {
+		for name in ["tgstation", "monkestation", "cmss13"] {
+			let cube = cube(name).expect("built in");
+			let targets: Vec<&str> = cube.rows.iter().filter_map(|row| row.target).collect();
+			for row in &cube.rows {
+				for filter in &row.filters {
+					if filter.render_source.is_empty() {
+						continue;
+					}
+					let source = std::str::from_utf8(&filter.render_source).expect("utf-8");
+					assert!(
+						targets.contains(&source),
+						"{name}: {} reads {source}, which no row renders to",
+						row.name
+					);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn cmss13_relays_layer_like_relay_render_to_plane() {
+		let cube = cube("cmss13").expect("built in");
+		assert_eq!((cube.relay_layer)(-7), 96.5);
+		assert_eq!((cube.relay_layer)(100), 150.0);
+		assert_eq!(
+			cube.rows
+				.iter()
+				.filter(|row| row.plane <= cm_planes::OPEN_SPACE_PLANE_START)
+				.count(),
+			12
+		);
 	}
 
 	#[test]

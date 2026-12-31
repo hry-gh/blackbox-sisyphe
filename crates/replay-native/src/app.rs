@@ -75,6 +75,11 @@ const KEY_STORAGE: &str = "replay-ckey-key";
 const AUTH_STORAGE: &str = "replay-http-auth";
 /// Whether the collapsible players sidebar is open.
 const PLAYERS_STORAGE: &str = "replay-show-players";
+/// "lock fit" and "pixel perfect", as two characters of 0 and 1.
+const ZOOM_STORAGE: &str = "replay-zoom-modes";
+/// The narrowest the chat gets while the zoom is locked to a followed player's
+/// screen.
+const LOCKED_MIN_CHAT: f32 = 240.0;
 /// The last HTTP directory URL browsed for rounds.
 const BROWSE_STORAGE: &str = "replay-browse-url";
 /// User-saved HTTP directory bookmarks for the round browser.
@@ -319,6 +324,8 @@ struct App {
 	ckeys: Vec<String>,
 	/// The file's hidden ckeys and what the key box has opened.
 	aliases: Aliases,
+	/// `--unseal`: the server that opens the aliases.
+	unseal: Option<String>,
 	/// The last ckey key that worked, tried first on every anonymized file.
 	saved_key: Option<String>,
 	/// A key that just worked, written to storage on the next frame.
@@ -405,6 +412,15 @@ struct App {
 	player_planes: bool,
 	/// Lifts dark areas with partial night vision on lighting plates.
 	night_vision: bool,
+	/// While following, the zoom stays fitted to the player's screen and the
+	/// chat takes the rest of the width.
+	lock_fit: bool,
+	/// Zooms only to a whole number of device pixels per map pixel (or a whole
+	/// fraction of one, zoomed out past 1).
+	pixel_perfect: bool,
+	/// The zoom the wheel asked for, which pixel perfect rounds down from.
+	zoom_wish: f32,
+	zoom_modes_dirty: bool,
 	/// The recording's game has built-in planes (`planecube.rs`).
 	has_cube: bool,
 	/// The fine slider's middle, held while the pointer is down on it so the
@@ -468,6 +484,10 @@ impl App {
 			ctx.request_repaint();
 		});
 		let icon_wake = wake.clone();
+		let zoom_modes = cc
+			.storage
+			.and_then(|storage| storage.get_string(ZOOM_STORAGE))
+			.unwrap_or_default();
 		let mut app = Self {
 			tile_flag: args.tile as f32,
 			file: None,
@@ -478,7 +498,8 @@ impl App {
 			ticks: Vec::new(),
 			tick_ms: 100.0,
 			ckeys: Vec::new(),
-			aliases: Aliases::default(),
+			aliases: Aliases::new(args.unseal.clone(), wake.clone()),
+			unseal: args.unseal.clone(),
 			saved_key: cc
 				.storage
 				.and_then(|storage| storage.get_string(KEY_STORAGE)),
@@ -563,6 +584,10 @@ impl App {
 			show_game_names: false,
 			player_planes: args.player_planes,
 			night_vision: args.night_vision,
+			lock_fit: zoom_modes.as_bytes().first() == Some(&b'1'),
+			pixel_perfect: zoom_modes.as_bytes().get(1) == Some(&b'1'),
+			zoom_wish: args.zoom.unwrap_or(1.0),
+			zoom_modes_dirty: false,
 			has_cube: false,
 			fine_center: None,
 			goto: String::new(),
@@ -744,7 +769,7 @@ impl App {
 		self.maptext = Maptext::default();
 		self.ticks.clear();
 		self.ckeys.clear();
-		self.aliases = Aliases::default();
+		self.aliases = Aliases::new(self.unseal.clone(), self.wake.clone());
 		self.done = false;
 		self.failed = None;
 		self.notes.clear();
@@ -1182,6 +1207,40 @@ impl App {
 		})
 	}
 
+	/// "lock fit" holds the zoom: someone is followed.
+	fn zoom_locked(&self) -> bool {
+		self.lock_fit && self.cam.follow.is_some()
+	}
+
+	/// With the zoom locked, sets it to fit the followed player's screen into
+	/// what is left of the window, leaving the chat at least
+	/// `LOCKED_MIN_CHAT`, and returns the width the chat then takes.
+	fn lock_zoom_to_follow(&mut self, ui: &egui::Ui) -> Option<f32> {
+		if !self.zoom_locked() {
+			return None;
+		}
+		let room = ui.available_rect_before_wrap();
+		let (view_w, view_h) = (
+			self.view_tiles.0 * self.tile(),
+			self.view_tiles.1 * self.tile(),
+		);
+		let chat = self.show_chat;
+		let map_room = if chat {
+			(room.width() - LOCKED_MIN_CHAT).max(view_w * 0.01)
+		} else {
+			room.width()
+		};
+		let fit = (map_room / view_w).min(room.height() / view_h).max(0.01);
+		self.zoom_wish = fit;
+		self.cam.zoomed = false;
+		self.cam.zoom = if self.pixel_perfect {
+			pixel_perfect(fit, ui.ctx().pixels_per_point())
+		} else {
+			fit
+		};
+		chat.then(|| (room.width() - view_w * self.cam.zoom).max(LOCKED_MIN_CHAT))
+	}
+
 	fn input(&mut self, ui: &egui::Ui, response: &egui::Response) {
 		let tile = self.tile();
 		if response.dragged_by(PointerButton::Primary) {
@@ -1194,8 +1253,19 @@ impl App {
 		}
 		if response.hovered() {
 			let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-			if scroll != 0.0 {
-				let zoom = (self.cam.zoom * (scroll * ZOOM_SPEED).exp()).clamp(MIN_ZOOM, MAX_ZOOM);
+			if scroll != 0.0 && !self.zoom_locked() {
+				let from = if self.pixel_perfect {
+					self.zoom_wish
+				} else {
+					self.cam.zoom
+				};
+				let wish = (from * (scroll * ZOOM_SPEED).exp()).clamp(MIN_ZOOM, MAX_ZOOM);
+				self.zoom_wish = wish;
+				let zoom = if self.pixel_perfect {
+					pixel_perfect(wish, ui.ctx().pixels_per_point())
+				} else {
+					wish
+				};
 				// the map point under the cursor stays under it (following, the
 				// mob stays centred instead)
 				if self.cam.follow.is_none()
@@ -1437,7 +1507,7 @@ impl App {
 			if !self.show_players {
 				let following = self.cam.follow.clone().map_or_else(
 					|| "free camera".to_owned(),
-					|ckey| self.aliases.label(&ckey).to_owned(),
+					|ckey| self.aliases.label(&ckey),
 				);
 				// clicking the search box or checkbox must not count as picking
 				// an entry
@@ -1480,8 +1550,24 @@ impl App {
 				self.cam.z = z;
 			}
 			let fit = egui::Button::new("fit");
-			if ui.add_enabled(self.cam.zoomed, fit).clicked() {
+			if ui
+				.add_enabled(self.cam.zoomed && !self.zoom_locked(), fit)
+				.clicked()
+			{
 				self.cam.zoomed = false;
+			}
+			let lock = ui.toggle_value(&mut self.lock_fit, "lock fit").on_hover_text(
+				"While following, keep the zoom fitted to the player's screen, with the chat taking \
+				 the rest of the width",
+			);
+			let pixels = ui
+				.toggle_value(&mut self.pixel_perfect, "pixel perfect")
+				.on_hover_text("Zoom only to whole screen pixels per map pixel");
+			if lock.changed() || pixels.changed() {
+				self.zoom_modes_dirty = true;
+				if self.lock_fit {
+					self.cam.zoomed = false;
+				}
 			}
 
 			ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1905,10 +1991,18 @@ impl App {
 		if self.profile.is_none() {
 			self.input(ui, &response);
 		}
-		if !self.cam.zoomed {
-			self.cam.zoom = (rect.width() / (self.view_tiles.0 * self.tile()))
+		if !self.zoom_locked() && !self.cam.zoomed {
+			let fit = (rect.width() / (self.view_tiles.0 * self.tile()))
 				.min(rect.height() / (self.view_tiles.1 * self.tile()))
 				.max(0.01);
+			self.zoom_wish = fit;
+			self.cam.zoom = if self.pixel_perfect {
+				pixel_perfect(fit, ui.ctx().pixels_per_point())
+			} else {
+				fit
+			};
+		} else if self.pixel_perfect && !self.zoom_locked() {
+			self.cam.zoom = pixel_perfect(self.cam.zoom, ui.ctx().pixels_per_point());
 		}
 		let screen = self.screen_tiles(rect.size());
 		self.screen = screen;
@@ -2065,9 +2159,9 @@ impl App {
 					.and_then(|shown| self.ticks.get(shown.index))
 					.map_or(0, |tick| tick.seq);
 				let ckey = self.cam.follow.as_deref();
-				let title = ckey.map_or("everyone", |ckey| self.aliases.label(ckey));
+				let title = ckey.map_or_else(|| "everyone".to_owned(), |ckey| self.aliases.label(ckey));
 				self.chat
-					.update(tick, ckey, title, &self.ticks, &mut self.icons)
+					.update(tick, ckey, &title, &self.ticks, &mut self.icons)
 			}
 			None => Vec::new(),
 		};
@@ -2331,7 +2425,7 @@ impl App {
 			return;
 		};
 		self.neko
-			.check_trigger(client, self.aliases.label(&client.ckey), ctx.content_rect());
+			.check_trigger(client, &self.aliases.label(&client.ckey), ctx.content_rect());
 	}
 }
 
@@ -2468,6 +2562,17 @@ impl eframe::App for App {
 			storage.flush();
 			self.auth_dirty = false;
 		}
+		if self.zoom_modes_dirty
+			&& let Some(storage) = frame.storage_mut()
+		{
+			let bit = |on: bool| if on { '1' } else { '0' };
+			storage.set_string(
+				ZOOM_STORAGE,
+				[bit(self.lock_fit), bit(self.pixel_perfect)].iter().collect(),
+			);
+			storage.flush();
+			self.zoom_modes_dirty = false;
+		}
 		if self.players_dirty
 			&& let Some(storage) = frame.storage_mut()
 		{
@@ -2516,10 +2621,14 @@ impl eframe::App for App {
 				.max_size(420.0)
 				.show(ui, |ui| self.players_sidebar(ui));
 		}
+		let locked_chat = self.lock_zoom_to_follow(ui);
 		let chat_response = self.show_chat.then(|| {
-			egui::Panel::right("chat")
-				.resizable(true)
-				.default_size(420.0)
+			let panel = egui::Panel::right("chat").default_size(420.0);
+			let panel = match locked_chat {
+				Some(width) => panel.resizable(false).exact_size(width),
+				None => panel.resizable(true),
+			};
+			panel
 				.show(ui, |ui| {
 					// the panel shrinks to what it holds; the margin around
 					// this stays egui's, so the resize handle still takes the
@@ -2572,5 +2681,31 @@ impl eframe::App for App {
 		if self.neko.is_active() {
 			ctx.request_repaint_after(Duration::from_millis(20));
 		}
+	}
+}
+
+/// The largest zoom at or below `zoom` that makes each map pixel a whole number
+/// of device pixels, or a whole fraction of one when zoomed out past 1.
+fn pixel_perfect(zoom: f32, pixels_per_point: f32) -> f32 {
+	let device = zoom * pixels_per_point;
+	let snapped = if device >= 1.0 {
+		device.floor()
+	} else {
+		1.0 / (1.0 / device).ceil()
+	};
+	snapped / pixels_per_point
+}
+
+#[cfg(test)]
+mod zoom_tests {
+	use super::pixel_perfect;
+
+	#[test]
+	fn pixel_perfect_rounds_down_to_whole_device_pixels() {
+		assert_eq!(pixel_perfect(2.7, 1.0), 2.0);
+		assert_eq!(pixel_perfect(1.6, 2.0), 1.5);
+		assert_eq!(pixel_perfect(3.0, 1.0), 3.0);
+		assert_eq!(pixel_perfect(0.7, 1.0), 0.5);
+		assert_eq!(pixel_perfect(0.3, 1.0), 0.25);
 	}
 }
