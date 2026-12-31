@@ -89,6 +89,8 @@ struct Row {
 	mirror: bool,
 	/// The parallax whitifier.
 	whitifier: bool,
+	/// mouse_opacity MOUSE_OPACITY_TRANSPARENT: nothing on the plane takes the mouse.
+	mouse_transparent: bool,
 }
 
 fn row(name: &'static str, plane: i32) -> Row {
@@ -107,6 +109,7 @@ fn row(name: &'static str, plane: i32) -> Row {
 		flat: false,
 		mirror: false,
 		whitifier: false,
+		mouse_transparent: false,
 	}
 }
 
@@ -490,6 +493,9 @@ pub fn add(world: &mut World, cube: &Cube, cutoff: f32, looks: &mut Looks) {
 				},
 				render_target: target.clone(),
 				transform: (deck > 0 && !row.flat).then_some([scale, 0.0, 0.0, 0.0, scale, 0.0]),
+				// (mouse_opacity is kept less one, so transparent's 0 is 3 in its two bits)
+				flags: (u64::from(AF_PLANE_MASTER) << 21)
+					| if row.mouse_transparent { 3 << 12 } else { 0 },
 				..screen_look(&name, plane, AF_PLANE_MASTER, "CENTER")
 			});
 			for relay in relays {
@@ -1074,10 +1080,14 @@ fn cmss13() -> Cube {
 			..row("game world plane master", GAME_PLANE)
 		},
 		row("above game world plane master", ABOVE_GAME_PLANE),
-		row("see-through plane", SEETHROUGH_PLANE),
+		Row {
+			mouse_transparent: true,
+			..row("see-through plane", SEETHROUGH_PLANE)
+		},
 		row("roof plane master", ROOF_PLANE),
 		Row {
 			blend: BLEND_MULTIPLY,
+			mouse_transparent: true,
 			..row("darkness plane master", BLACKNESS_PLANE)
 		},
 		Row {
@@ -1096,6 +1106,7 @@ fn cmss13() -> Cube {
 		Row {
 			target: Some(DISPLACEMENT_PLATE_RENDER_TARGET),
 			relays: Some(&[]),
+			mouse_transparent: true,
 			..row("displacement plane", DISPLACEMENT_PLATE_RENDER_LAYER)
 		},
 		Row {
@@ -1106,16 +1117,19 @@ fn cmss13() -> Cube {
 			target: Some(EMISSIVE_RENDER_TARGET),
 			relays: Some(&[]),
 			filters: vec![color_filter(EM_MASK_MATRIX)],
+			mouse_transparent: true,
 			..row("emissive plane master", EMISSIVE_PLANE)
 		},
 		Row {
 			blend_override: Some(BLEND_MULTIPLY),
 			filters: lighting_filters(),
+			mouse_transparent: true,
 			..row("lighting plane master", LIGHTING_PLANE)
 		},
 		Row {
 			blend_override: Some(BLEND_MULTIPLY),
 			filters: lighting_filters(),
+			mouse_transparent: true,
 			..row("exterior lighting plane master", EXTERIOR_LIGHTING_PLANE)
 		},
 		row("dropship roof plane master", DROPSHIP_ROOF_PLANE),
@@ -1127,6 +1141,7 @@ fn cmss13() -> Cube {
 			target: Some(O_LIGHTING_VISUAL_RENDER_TARGET),
 			blend: BLEND_MULTIPLY,
 			blend_override: Some(BLEND_MULTIPLY),
+			mouse_transparent: true,
 			..row(
 				"overlight light visual plane master",
 				O_LIGHTING_VISUAL_PLANE,
@@ -1140,6 +1155,7 @@ fn cmss13() -> Cube {
 		},
 		Row {
 			relays: Some(&[RENDER_PLANE_NON_GAME]),
+			mouse_transparent: true,
 			..row("fullscreen alert plane", FULLSCREEN_PLANE)
 		},
 		Row {

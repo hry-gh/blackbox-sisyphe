@@ -98,10 +98,12 @@ impl Default for Fonts {
 			})
 			.ok();
 		let bundled = |bytes| Face::new(bytes).expect("bundled font");
+		let grand9k = bundled(include_bytes!("../../assets/Grand9K_Pixel.ttf"));
 		Self {
 			faces: super::linked::local()
 				.into_iter()
 				.filter(|f| !f.names.is_empty())
+				.chain([grand9k])
 				.collect(),
 			sans: bundled(epaint_default_fonts::UBUNTU_LIGHT),
 			mono: bundled(epaint_default_fonts::HACK_REGULAR),
@@ -321,14 +323,17 @@ fn layout(fonts: &Fonts, items: &[Item], bw: i32, images: Images) -> Layout {
 			let (_, p) = line.pieces.pop().expect("checked");
 			line.width -= p.width;
 		}
-		lines.push(std::mem::replace(line, Line {
-			pieces: Vec::new(),
-			width: 0,
-			ascent: 0,
-			descent: 0,
-			advance: 0,
-			align: 0,
-		}));
+		lines.push(std::mem::replace(
+			line,
+			Line {
+				pieces: Vec::new(),
+				width: 0,
+				ascent: 0,
+				descent: 0,
+				advance: 0,
+				align: 0,
+			},
+		));
 	};
 	let mut last_style = 0;
 	for token in tokens {

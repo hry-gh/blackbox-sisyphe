@@ -23,11 +23,11 @@ const TG_MAP_STYLE: &str = "img.icon { width: auto; height: auto } .center { tex
 	 font-weight: bold; } .yell { font-weight: bold; } .italics { font-family: 'Spess Font'; \
 	 font-size: 6pt; line-height: 1.4; }";
 
-// CM-SS13's MAP_STYLESHEET (__DEFINES/__game.dm at b06ea74a5f3), which client/New sets on the map
+// CM-SS13's MAP_STYLESHEET (__DEFINES/__game.dm at b06ea74a5f3)
 const CM_MAP_STYLE: &str = "img.icon { width: auto; height: auto } .center { text-align: center; }  .maptext { \
-	 font-family: 'Small Fonts'; font-size: 7px; -dm-text-outline: 1px black; color: white; \
-	 line-height: 1.1; } .center { text-align: center; } .langchat { font-family: 'Small Fonts'; \
-	 font-size: 7px; -dm-text-outline: 1px black; } .langchat_small { font-size: 6px; } \
+	 font-family: 'Grand9K Pixel'; font-size: 6pt; -dm-text-outline: 1px black; color: white; \
+	 line-height: 1.1; } .center { text-align: center; } .langchat { font-family: 'Grand9K Pixel'; \
+	 font-size: 6pt; -dm-text-outline: 1px black; color: white; } .langchat_small { font-size: 6px; } \
 	 .langchat_yell { font-weight: bold; font-size: 10px; } .langchat_smaller_bolded { \
 	 font-weight: bold; font-size: 7px; } .langchat_bolded { font-weight: bold; font-size: 8px; } \
 	 .langchat_announce { font-weight: bold; font-size: 12px; } .langchat_bolditalicbig \

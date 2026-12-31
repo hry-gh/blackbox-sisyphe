@@ -12,7 +12,10 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use eframe::egui::{self, Color32, Key};
 use replay_format::{FastMap, ckey_seal};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+	Arc, Mutex,
+	atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Default)]
 pub struct Aliases {
@@ -30,6 +33,9 @@ struct Unsealer {
 	wake: Arc<dyn Fn() + Send + Sync>,
 	/// What the server opened so far, filled in as its answers come.
 	opened: Arc<Mutex<FastMap<String, String>>>,
+	/// An answer came back without some alias it was asked for, or never came: only then does
+	/// the key box show, rather than every time new aliases wait on the server.
+	failed: Arc<AtomicBool>,
 }
 
 impl Unsealer {
@@ -46,16 +52,31 @@ impl Unsealer {
 				.collect::<Vec<_>>(),
 		})
 		.to_string();
-		let (url, wake, opened) = (self.url.clone(), self.wake.clone(), self.opened.clone());
+		let (url, wake, opened, failed) = (
+			self.url.clone(),
+			self.wake.clone(),
+			self.opened.clone(),
+			self.failed.clone(),
+		);
+		let asked: Vec<String> = pairs
+			.iter()
+			.map(|(alias, _)| String::from_utf8_lossy(alias).into_owned())
+			.collect();
 		let finish = move |answer: Option<String>| {
 			let names = answer.and_then(|text| {
 				serde_json::from_str::<std::collections::HashMap<String, String>>(&text).ok()
 			});
-			if let Some(names) = names {
-				opened
-					.lock()
-					.unwrap_or_else(std::sync::PoisonError::into_inner)
-					.extend(names);
+			match names {
+				Some(names) => {
+					if asked.iter().any(|alias| !names.contains_key(alias)) {
+						failed.store(true, Ordering::Relaxed);
+					}
+					opened
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner)
+						.extend(names);
+				}
+				None => failed.store(true, Ordering::Relaxed),
 			}
 			wake();
 		};
@@ -130,6 +151,7 @@ impl Aliases {
 				url,
 				wake,
 				opened: Arc::default(),
+				failed: Arc::default(),
 			}),
 			..Self::default()
 		}
@@ -186,7 +208,15 @@ impl Aliases {
 	/// The key box, drawn only while there are aliases nothing has opened.
 	/// Returns the key the moment it works, for the caller to save.
 	pub fn key_box(&mut self, ui: &mut egui::Ui) -> Option<String> {
-		if self.pairs.is_empty() || !self.names.is_empty() || self.all_unsealed() {
+		let waiting_on_server = self
+			.unsealer
+			.as_ref()
+			.is_some_and(|unsealer| !unsealer.failed.load(Ordering::Relaxed));
+		if self.pairs.is_empty()
+			|| !self.names.is_empty()
+			|| self.all_unsealed()
+			|| waiting_on_server
+		{
 			return None;
 		}
 		let edit = ui.add(

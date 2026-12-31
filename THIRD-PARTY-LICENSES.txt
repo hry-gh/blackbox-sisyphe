@@ -63,9 +63,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
 
-Grand9K Pixel font (test fixture)
+Grand9K Pixel font (test fixture, and bundled in the native viewer)
 crates/replay-recorder/test/Grand9K_Pixel.ttf
 crates/replay-recorder/test/player/Grand9K_Pixel.ttf
+crates/replay-native/assets/Grand9K_Pixel.ttf
 
 Grand9K Pixel created by Jayvee Enaguas.
 Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).

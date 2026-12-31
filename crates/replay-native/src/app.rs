@@ -2244,6 +2244,14 @@ impl App {
 				blit,
 			},
 		));
+		let hovered = self.player_under(&response);
+		if hovered != self.hovered {
+			self.hovered = hovered;
+			if let Some(shown) = &mut self.shown {
+				shown.stale = true;
+			}
+			ui.ctx().request_repaint();
+		}
 	}
 
 	/// A closed panel gets no updates and catches up when it opens.
