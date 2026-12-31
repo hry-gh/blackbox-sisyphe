@@ -68,6 +68,8 @@ const FINE_SPAN_MS: f64 = 120_000.0;
 /// Zoom's log-step per scroll point: a 40 point notch is about 1.25x. egui
 /// spreads a notch over several frames, so a fixed step per frame overshoots.
 const ZOOM_SPEED: f32 = 1.0 / 180.0;
+/// How long pixel perfect takes to ease from one zoom level to the next.
+const ZOOM_GLIDE_SECONDS: f32 = 0.12;
 /// How fast the arrow keys and WASD pan the free camera across the screen
 const PAN_POINTS_PER_SECOND: f32 = 640.0;
 /// Where the ckey key is saved; the browser viewer's own name for it, so the
@@ -429,6 +431,10 @@ struct App {
 	pan_targets: [Option<f32>; 2],
 	/// The speed the glide finishes at, tiles a second.
 	pan_speed: f32,
+	/// Pixel perfect easing to a new zoom level.
+	zoom_glide: Option<ZoomGlide>,
+	/// What lock fit had to fit into last frame, a change is the window resizing, which snaps.
+	lock_room: egui::Vec2,
 	/// The recording's game has built-in planes (`planecube.rs`).
 	has_cube: bool,
 	/// The fine slider's middle, held while the pointer is down on it so the
@@ -599,6 +605,8 @@ impl App {
 			pan_dirs: [0.0; 2],
 			pan_targets: [None; 2],
 			pan_speed: 0.0,
+			zoom_glide: None,
+			lock_room: egui::Vec2::ZERO,
 			has_cube: false,
 			fine_center: None,
 			goto: String::new(),
@@ -1218,6 +1226,45 @@ impl App {
 		})
 	}
 
+	/// Eases the zoom to `to`, keeping the map point `anchor` (screen points from the map's
+	/// middle, y up) where it is. A new target takes over from wherever the last one had got to.
+	fn glide_zoom_to(&mut self, to: f32, anchor: Option<egui::Vec2>) {
+		if self.zoom_glide.as_ref().is_some_and(|glide| glide.to == to)
+			|| (self.zoom_glide.is_none() && self.cam.zoom == to)
+		{
+			return;
+		}
+		self.zoom_glide = Some(ZoomGlide {
+			from: self.cam.zoom,
+			to,
+			elapsed: 0.0,
+			anchor,
+		});
+	}
+
+	/// Moves a zoom glide on by `dt` seconds; whether one is still running.
+	fn step_zoom_glide(&mut self, dt: f32, tile: f32) -> bool {
+		let Some(glide) = &mut self.zoom_glide else {
+			return false;
+		};
+		glide.elapsed += dt;
+		let t = (glide.elapsed / ZOOM_GLIDE_SECONDS).min(1.0);
+		let eased = 1.0 - (1.0 - t).powi(3);
+		let zoom = glide.from * (glide.to / glide.from).powf(eased);
+		if let Some(a) = glide.anchor
+			&& self.cam.follow.is_none()
+		{
+			self.cam.x += a.x / (self.cam.zoom * tile) - a.x / (zoom * tile);
+			self.cam.y += a.y / (self.cam.zoom * tile) - a.y / (zoom * tile);
+		}
+		self.cam.zoom = zoom;
+		if t >= 1.0 {
+			self.cam.zoom = glide.to;
+			self.zoom_glide = None;
+		}
+		true
+	}
+
 	/// "lock fit" holds the zoom: someone is followed.
 	fn zoom_locked(&self) -> bool {
 		self.lock_fit && self.cam.follow.is_some()
@@ -1244,16 +1291,26 @@ impl App {
 		let fit = (map_room / view_w).min(room.height() / view_h).max(0.01);
 		self.zoom_wish = fit;
 		self.cam.zoomed = false;
-		self.cam.zoom = if self.pixel_perfect {
+		let zoom = if self.pixel_perfect {
 			pixel_perfect(fit, ui.ctx().pixels_per_point())
 		} else {
 			fit
 		};
+		let resized = std::mem::replace(&mut self.lock_room, room.size()) != room.size();
+		if self.pixel_perfect && !resized {
+			self.glide_zoom_to(zoom, None);
+		} else {
+			self.zoom_glide = None;
+			self.cam.zoom = zoom;
+		}
 		chat.then(|| (room.width() - view_w * self.cam.zoom).max(LOCKED_MIN_CHAT))
 	}
 
 	fn input(&mut self, ui: &egui::Ui, response: &egui::Response) {
 		let tile = self.tile();
+		if self.step_zoom_glide(ui.input(|i| i.stable_dt.min(0.1)), tile) {
+			ui.ctx().request_repaint();
+		}
 		if response.dragged_by(PointerButton::Primary) {
 			let delta = response.drag_delta();
 			if delta != egui::Vec2::ZERO {
@@ -1273,22 +1330,27 @@ impl App {
 				};
 				let wish = (from * (scroll * ZOOM_SPEED).exp()).clamp(MIN_ZOOM, MAX_ZOOM);
 				self.zoom_wish = wish;
-				let zoom = if self.pixel_perfect {
-					pixel_perfect(wish, ui.ctx().pixels_per_point())
-				} else {
-					wish
-				};
 				// the map point under the cursor stays under it (following, the
 				// mob stays centred instead)
-				if self.cam.follow.is_none()
-					&& let Some(at) = response.hover_pos()
-				{
-					let px = at.x - response.rect.center().x;
-					let py = response.rect.center().y - at.y;
-					self.cam.x += px / (self.cam.zoom * tile) - px / (zoom * tile);
-					self.cam.y += py / (self.cam.zoom * tile) - py / (zoom * tile);
+				let anchor = response
+					.hover_pos()
+					.filter(|_| self.cam.follow.is_none())
+					.map(|at| {
+						egui::vec2(
+							at.x - response.rect.center().x,
+							response.rect.center().y - at.y,
+						)
+					});
+				if self.pixel_perfect {
+					self.glide_zoom_to(pixel_perfect(wish, ui.ctx().pixels_per_point()), anchor);
+				} else {
+					if let Some(a) = anchor {
+						self.cam.x += a.x / (self.cam.zoom * tile) - a.x / (wish * tile);
+						self.cam.y += a.y / (self.cam.zoom * tile) - a.y / (wish * tile);
+					}
+					self.zoom_glide = None;
+					self.cam.zoom = wish;
 				}
-				self.cam.zoom = zoom;
 				self.cam.zoomed = true;
 			}
 		}
@@ -1607,6 +1669,7 @@ impl App {
 				.clicked()
 			{
 				self.cam.zoomed = false;
+				self.zoom_glide = None;
 			}
 			let lock = ui
 				.toggle_value(&mut self.lock_fit, "lock fit")
@@ -2054,7 +2117,7 @@ impl App {
 			} else {
 				fit
 			};
-		} else if self.pixel_perfect && !self.zoom_locked() {
+		} else if self.pixel_perfect && !self.zoom_locked() && self.zoom_glide.is_none() {
 			self.cam.zoom = pixel_perfect(self.cam.zoom, ui.ctx().pixels_per_point());
 		}
 		let screen = self.screen_tiles(rect.size());
@@ -2789,4 +2852,11 @@ fn tile_centre_ahead(pos: f32, dir: f32) -> f32 {
 	} else {
 		(pos - 0.5).floor() + 0.5
 	}
+}
+
+struct ZoomGlide {
+	from: f32,
+	to: f32,
+	elapsed: f32,
+	anchor: Option<egui::Vec2>,
 }
