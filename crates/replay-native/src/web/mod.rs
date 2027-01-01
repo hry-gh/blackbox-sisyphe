@@ -24,7 +24,7 @@ const FLAGS: [&str; 9] = [
 	"browse", "tick", "ms", "rect", "z", "follow", "zoom", "tile", "unseal",
 ];
 /// Parameters with no value: there or not.
-const SWITCHES: [&str; 4] = ["paused", "stats", "night-vision", "no-file-menu"];
+const SWITCHES: [&str; 3] = ["paused", "stats", "night-vision"];
 
 pub fn main() {
 	let Ok(window) = js_sys::global().dyn_into::<Window>() else {
@@ -191,6 +191,29 @@ pub fn set_query(replay: Option<&str>) {
 	if let Ok(history) = window.history() {
 		let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&format!("{path}{query}")));
 	}
+}
+
+const MOMENT: [&str; 8] = [
+	"tick", "ms", "rect", "z", "follow", "zoom", "paused", "webgl",
+];
+
+/// This page's address at `moment`, for someone else to open
+pub fn share_url(moment: &[(&str, String)]) -> Option<String> {
+	let location = web_sys::window()?.location();
+	let params = web_sys::UrlSearchParams::new_with_str(&location.search().ok()?).ok()?;
+	params.get("replay")?;
+	for name in MOMENT {
+		params.delete(name);
+	}
+	for (name, value) in moment {
+		params.set(name, value);
+	}
+	let query = String::from(params.to_string());
+	Some(format!(
+		"{}{}?{query}",
+		location.origin().ok()?,
+		location.pathname().ok()?
+	))
 }
 
 pub fn set_title(title: &str) {

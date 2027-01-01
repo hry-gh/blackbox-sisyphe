@@ -119,9 +119,6 @@ pub struct Args {
 	/// Starts paused on --tick.
 	#[arg(long)]
 	pub paused: bool,
-	/// Hides the File menu, for a page that opens its one recording itself.
-	#[arg(long)]
-	pub no_file_menu: bool,
 	/// Opens the stats window.
 	#[arg(long)]
 	pub stats: bool,

@@ -35,7 +35,7 @@ jobs:
           sudo tar -xzf /tmp/wasm-bindgen.tar.gz -C /usr/local/bin --strip-components=1 "wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl/wasm-bindgen"
       - working-directory: crates/replay-native
         run: |
-          cargo build --release --locked --target wasm32-unknown-unknown
+          cargo build --release --locked --target wasm32-unknown-unknown --features no-file-menu
           wasm-bindgen --target web --no-typescript --out-dir web/pkg \
             target/wasm32-unknown-unknown/release/replay-native.wasm
       - name: Lay out the site
@@ -43,7 +43,10 @@ jobs:
           hash=$(cd crates/replay-native/web && find . -type f | sort | xargs sha256sum | sha256sum | cut -c1-16)
           mkdir -p "site/$hash"
           cp -r crates/replay-native/web/. "site/$hash/"
-          printf '<!doctype html><meta charset="utf-8"><script>location.replace("%s/" + location.search + location.hash)</script>\n' "$hash" > site/index.html
+          rm "site/$hash/index.html"
+          sed "s|<meta charset=\"utf-8\">|&\n<base href=\"$hash/\">|" crates/replay-native/web/index.html > site/index.html
+          grep -q "<base href=\"$hash/\">" site/index.html
+          printf '<!doctype html><meta charset="utf-8"><title>Not found</title><script>const page = location.pathname.replace(/[0-9a-f]{16}\\/.*$/, ""); if (page !== location.pathname) location.replace(page + location.search + location.hash)</script>Not found\n' > site/404.html
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site

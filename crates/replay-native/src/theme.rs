@@ -13,6 +13,8 @@ pub mod icon {
 	pub const CARET_LEFT: &str = "\u{E138}";
 	pub const CARET_RIGHT: &str = "\u{E13A}";
 	pub const CHART_BAR: &str = "\u{E150}";
+	#[cfg(target_arch = "wasm32")]
+	pub const CHECK: &str = "\u{E182}";
 	#[cfg(any(windows, target_os = "linux", target_arch = "wasm32"))]
 	pub const CHAT_TEXT: &str = "\u{E17A}";
 	pub const CLOCK: &str = "\u{E19A}";
@@ -23,6 +25,8 @@ pub mod icon {
 	pub const FOLDER_OPEN: &str = "\u{E256}";
 	pub const GRID_NINE: &str = "\u{EC8C}";
 	pub const KEY: &str = "\u{E2D6}";
+	#[cfg(target_arch = "wasm32")]
+	pub const LINK: &str = "\u{E2E2}";
 	pub const LOCK_SIMPLE: &str = "\u{E308}";
 	pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
 	pub const MOON: &str = "\u{E330}";

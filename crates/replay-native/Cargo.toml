@@ -113,6 +113,7 @@ web-sys = { version = "0.3.106", features = [
 # a Windows exe that opens no console window; --still and --profile then print
 # nothing
 no-console = []
+no-file-menu = []
 
 [dev-dependencies]
 shiguredo_mp4 = "2026.5.0"

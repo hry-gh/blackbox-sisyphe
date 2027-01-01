@@ -331,8 +331,6 @@ struct App {
 	aliases: Aliases,
 	/// `--unseal`: the server that opens the aliases.
 	unseal: Option<String>,
-	/// `--no-file-menu`.
-	file_menu: bool,
 	/// The last ckey key that worked, tried first on every anonymized file.
 	saved_key: Option<String>,
 	/// A key that just worked, written to storage on the next frame.
@@ -460,6 +458,9 @@ struct App {
 	live_export: Option<ActiveLiveExport>,
 	/// The open file's URL, to find its icon pack beside.
 	url: Option<String>,
+	/// When the share button last copied a link, to say so for a moment.
+	#[cfg(target_arch = "wasm32")]
+	shared: Option<Instant>,
 	/// The open file, for the timelapse to open again.
 	#[cfg(not(target_arch = "wasm32"))]
 	path: Option<std::path::PathBuf>,
@@ -518,7 +519,6 @@ impl App {
 			ckeys: Vec::new(),
 			aliases: Aliases::new(args.unseal.clone(), wake.clone()),
 			unseal: args.unseal.clone(),
-			file_menu: !args.no_file_menu,
 			saved_key: cc
 				.storage
 				.and_then(|storage| storage.get_string(KEY_STORAGE)),
@@ -626,6 +626,8 @@ impl App {
 			export_signal,
 			live_export: None,
 			url: None,
+			#[cfg(target_arch = "wasm32")]
+			shared: None,
 			#[cfg(not(target_arch = "wasm32"))]
 			path: None,
 			screen: (0.0, 0.0),
@@ -1605,7 +1607,7 @@ impl App {
 				self.players_dirty = true;
 			}
 			ui.add_enabled_ui(self.live_export.is_none(), |ui| {
-				if !self.file_menu {
+				if cfg!(feature = "no-file-menu") {
 					return;
 				}
 				ui.menu_button(labelled(icon::FOLDER_OPEN, "File"), |ui| {
@@ -1713,6 +1715,8 @@ impl App {
 					&mut self.timelapse.open,
 					labelled(icon::FILM_STRIP, "Export"),
 				);
+				#[cfg(target_arch = "wasm32")]
+				self.share_button(ui);
 				ui.separator();
 				if self.has_cube {
 					ui.toggle_value(
@@ -1728,6 +1732,63 @@ impl App {
 					.on_hover_text("Toggle night vision (N)");
 			});
 		});
+	}
+
+	/// Copies a link to this moment: the tick, and the player followed or the
+	/// tiles the free camera shows.
+	#[cfg(target_arch = "wasm32")]
+	fn share_button(&mut self, ui: &mut egui::Ui) {
+		const COPIED_FOR: Duration = Duration::from_secs(2);
+		let copied = self.shared.is_some_and(|at| at.elapsed() < COPIED_FOR);
+		let label = if copied {
+			labelled(icon::CHECK, "Copied")
+		} else {
+			labelled(icon::LINK, "Share")
+		};
+		let button = ui
+			.add_enabled(
+				self.url.is_some() && !self.ticks.is_empty(),
+				egui::Button::new(label),
+			)
+			.on_hover_text(match &self.cam.follow {
+				Some(_) => "Copy a link to this moment, following this player",
+				None => "Copy a link to this moment and this part of the map",
+			})
+			.on_disabled_hover_text("Only a recording opened from a link can be shared");
+		if copied {
+			ui.ctx().request_repaint_after(COPIED_FOR);
+		}
+		if button.clicked()
+			&& let Some(url) = crate::web::share_url(&self.share_moment())
+		{
+			ui.ctx().copy_text(url);
+			self.shared = Some(Instant::now());
+		}
+	}
+
+	#[cfg(target_arch = "wasm32")]
+	fn share_moment(&self) -> Vec<(&'static str, String)> {
+		let index = self.tick_at(self.player.ms);
+		let tick = &self.ticks[index];
+		let mut moment = vec![("tick", tick.seq.to_string()), ("paused", String::new())];
+		let ms = (self.player.ms - tick.time_ms).round();
+		if ms >= 1.0 {
+			moment.push(("ms", ms.to_string()));
+		}
+		match &self.cam.follow {
+			Some(ckey) => moment.push(("follow", ckey.clone())),
+			None => {
+				let last = |len: u32| len.saturating_sub(1) as f32;
+				let (w, h) = self.screen;
+				let x0 = (self.cam.x - w / 2.0).floor().clamp(0.0, last(self.map.0));
+				let y0 = (self.cam.y - h / 2.0).floor().clamp(0.0, last(self.map.1));
+				let x1 = ((self.cam.x + w / 2.0).ceil() - 1.0).clamp(x0, last(self.map.0));
+				let y1 = ((self.cam.y + h / 2.0).ceil() - 1.0).clamp(y0, last(self.map.1));
+				moment.push(("rect", format!("{x0},{y0},{x1},{y1}")));
+				moment.push(("z", self.cam.z.to_string()));
+			}
+		}
+		moment
 	}
 
 	/// Collapsible left sidebar with an always-visible searchable player list.
