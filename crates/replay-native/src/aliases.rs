@@ -10,7 +10,7 @@
 //! request carries the page's cookies when the server is on the page's origin.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use eframe::egui::{self, Color32, Key};
+use eframe::egui::{self, Key};
 use replay_format::{FastMap, ckey_seal};
 use std::sync::{
 	Arc, Mutex,
@@ -222,8 +222,8 @@ impl Aliases {
 		let edit = ui.add(
 			egui::TextEdit::singleline(&mut self.key_text)
 				.password(true)
-				.hint_text("ckey key")
-				.desired_width(90.0),
+				.hint_text(crate::theme::labelled(crate::theme::icon::KEY, "ckey key"))
+				.desired_width(110.0),
 		);
 		if edit.changed() {
 			self.key_wrong = false;
@@ -240,7 +240,7 @@ impl Aliases {
 			}
 		}
 		if self.key_wrong {
-			ui.colored_label(Color32::LIGHT_RED, "wrong key");
+			ui.colored_label(crate::theme::ERROR, "Wrong key");
 		}
 		worked
 	}

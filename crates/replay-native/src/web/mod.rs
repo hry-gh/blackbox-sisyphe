@@ -24,7 +24,7 @@ const FLAGS: [&str; 9] = [
 	"browse", "tick", "ms", "rect", "z", "follow", "zoom", "tile", "unseal",
 ];
 /// Parameters with no value: there or not.
-const SWITCHES: [&str; 3] = ["paused", "stats", "night-vision"];
+const SWITCHES: [&str; 4] = ["paused", "stats", "night-vision", "no-file-menu"];
 
 pub fn main() {
 	let Ok(window) = js_sys::global().dyn_into::<Window>() else {

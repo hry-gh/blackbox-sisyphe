@@ -351,7 +351,7 @@ impl BrowseState {
 
 			if let Some(err) = &self.error {
 				ui.add_space(6.0);
-				ui.colored_label(egui::Color32::LIGHT_RED, err);
+				ui.colored_label(crate::theme::ERROR, err);
 			}
 
 			if let Some(listing) = &self.listing {
@@ -370,7 +370,10 @@ impl BrowseState {
 				ui.horizontal(|ui| {
 					ui.add(
 						egui::TextEdit::singleline(&mut self.filter)
-							.hint_text("filter rounds...")
+							.hint_text(crate::theme::labelled(
+								crate::theme::icon::MAGNIFYING_GLASS,
+								"Filter rounds",
+							))
 							.desired_width(240.0),
 					);
 					ui.selectable_value(&mut self.sort, Sort::Newest, "Newest");

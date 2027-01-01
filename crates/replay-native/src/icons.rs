@@ -9,6 +9,7 @@
 
 use crate::{
 	icon_store::{self, IconStore},
+	pack_url::{self, RangeReader, RangeSupport},
 	sheets::{Sheet, icon_bytes},
 	wire,
 	worker::{Link, Worker},
@@ -17,7 +18,14 @@ use dmi::icon::Icon;
 use replay_format::{FastMap, FastSet, ddmi, pack};
 use replay_view::{IconCache, Stored, decode_icon};
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+	collections::VecDeque,
+	sync::{
+		Arc, Mutex, PoisonError,
+		atomic::{AtomicUsize, Ordering},
+	},
+	time::Duration,
+};
 use web_time::Instant;
 
 /// An icon as the UI holds it. One not in the map has not come yet.
@@ -67,32 +75,67 @@ impl<T: std::io::Read + std::io::Seek> ReadSeek for T {}
 
 type PackReader = Box<dyn ReadSeek>;
 
+/// A pack read from a URL, for `Prefetch` to ask for ranges of.
+struct Remote {
+	url: String,
+	auth: Option<String>,
+	support: RangeSupport,
+}
+
+fn open_url(url: String, auth: Option<String>) -> (PackReader, Option<Remote>) {
+	let reader = RangeReader::new(url.clone(), auth.clone());
+	let support = reader.support();
+	(Box::new(reader), Some(Remote { url, auth, support }))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-fn open_pack(at: &PackAt) -> Result<PackReader, String> {
+fn open_pack(at: &PackAt) -> Result<(PackReader, Option<Remote>), String> {
 	match at {
 		PackAt::Path(path) => std::fs::File::open(path)
-			.map(|file| Box::new(file) as PackReader)
+			.map(|file| (Box::new(file) as PackReader, None))
 			.map_err(|err| format!("{}: {err}", path.display())),
-		PackAt::Url { url, auth } => Ok(Box::new(crate::pack_url::RangeReader::new(
-			url.clone(),
-			auth.clone(),
-		))),
+		PackAt::Url { url, auth } => Ok(open_url(url.clone(), auth.clone())),
 	}
 }
 
 #[cfg(target_arch = "wasm32")]
-fn open_pack(at: &PackAt) -> Result<PackReader, String> {
+fn open_pack(at: &PackAt) -> Result<(PackReader, Option<Remote>), String> {
 	use wasm_bindgen::JsCast;
 	if let Some(url) = at.as_string() {
-		return Ok(Box::new(crate::pack_url::RangeReader::new(url, None)));
+		return Ok(open_url(url, None));
 	}
 	if let Ok(pair) = at.clone().dyn_into::<js_sys::Array>() {
 		let url = pair.get(0).as_string().unwrap_or_default();
 		let auth = pair.get(1).as_string();
-		return Ok(Box::new(crate::pack_url::RangeReader::new(url, auth)));
+		return Ok(open_url(url, auth));
 	}
 	replay_view::web::BlobReader::new(at.clone().unchecked_into())
-		.map(|reader| Box::new(reader) as PackReader)
+		.map(|reader| (Box::new(reader) as PackReader, None))
+}
+
+/// Requests a remote pack may have running at once.
+const PREFETCH_REQUESTS: usize = 6;
+/// How far down the queue icons are asked for ahead of their turn.
+const PREFETCH_AHEAD: usize = 48;
+/// Icons this close in the pack share a request, the bytes between them thrown
+/// away.
+const PREFETCH_GAP: u64 = 64 << 10;
+/// The most one request asks for.
+const PREFETCH_SPAN: u64 = 1 << 20;
+
+type Fetched = FastMap<u32, Result<Vec<u8>, String>>;
+
+/// Icons asked of a remote pack ahead of their turn, a few requests at a time,
+/// so their round trips overlap instead of each waiting on the last. It starts
+/// once the reader has seen the host answer a range, since a host that sends
+/// the whole pack is read from that.
+#[derive(Default)]
+struct Prefetch {
+	/// What came back, by resource id, until `read` takes it.
+	done: Arc<Mutex<Fetched>>,
+	/// Asked for and not taken yet.
+	asked: FastSet<u32>,
+	running: Arc<AtomicUsize>,
 }
 
 /// Only a URL's icons are kept on disk: a pack file or a dropped `Blob` is
@@ -372,6 +415,8 @@ pub struct IconWorker {
 	pack: Option<PackAt>,
 	/// Opened the first time an icon needs it.
 	reader: Option<Result<PackReader, String>>,
+	remote: Option<Remote>,
+	prefetch: Prefetch,
 	packs: u32,
 	/// Kept across files: it is the machine's, not the recording's.
 	store: Option<IconStore>,
@@ -386,7 +431,139 @@ impl IconWorker {
 	}
 
 	fn can_decode(&self, id: u32) -> bool {
+		// a stored icon waits for its prefetch rather than blocking on a request of its
+		// own
+		if self.prefetching()
+			&& let Some(stored) = self.stored.get(&id)
+			&& !self.resources.contains_key(&id)
+			&& !self
+				.store
+				.as_ref()
+				.is_some_and(|store| store.has(&stored.hash))
+		{
+			return self.prefetch_done().contains_key(&id);
+		}
 		self.finished || self.resources.contains_key(&id) || self.stored.contains_key(&id)
+	}
+
+	fn prefetching(&self) -> bool {
+		self.remote
+			.as_ref()
+			.is_some_and(|remote| remote.support.load(Ordering::Relaxed) == pack_url::RANGES)
+	}
+
+	fn prefetch_done(&self) -> std::sync::MutexGuard<'_, Fetched> {
+		self.prefetch
+			.done
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Asks for the stored icons nearest their turn, visible ones first, in as
+	/// few requests as their places in the pack allow.
+	fn plan(&mut self) {
+		if !self.prefetching() || self.prefetch.running.load(Ordering::Relaxed) >= PREFETCH_REQUESTS
+		{
+			return;
+		}
+		let picks: Vec<Stored> = {
+			let done = self.prefetch_done();
+			let wanted = |id: &u32| {
+				let stored = self.stored.get(id)?;
+				(!self.resources.contains_key(id)
+					&& !self.prefetch.asked.contains(id)
+					&& !done.contains_key(id)
+					&& !self
+						.store
+						.as_ref()
+						.is_some_and(|store| store.has(&stored.hash)))
+				.then_some(*stored)
+			};
+			let visible = self.queue.iter().filter(|id| self.visible.contains(id));
+			let rest = self.queue.iter().filter(|id| !self.visible.contains(id));
+			let mut seen = FastSet::default();
+			visible
+				.chain(rest)
+				.filter(|id| seen.insert(**id))
+				.filter_map(wanted)
+				.take(PREFETCH_AHEAD)
+				.collect()
+		};
+		let mut by_offset = picks.clone();
+		by_offset.sort_by_key(|stored| stored.offset);
+		let end = |stored: &Stored| stored.offset + u64::from(stored.len);
+		let mut taken = FastSet::default();
+		for first in &picks {
+			if self.prefetch.running.load(Ordering::Relaxed) >= PREFETCH_REQUESTS {
+				break;
+			}
+			if taken.contains(&first.id) {
+				continue;
+			}
+			let at = by_offset
+				.iter()
+				.position(|stored| stored.id == first.id)
+				.expect("picked above");
+			let (mut lo, mut hi) = (at, at);
+			let (mut start, mut stop) = (by_offset[at].offset, end(&by_offset[at]));
+			while let Some(next) = by_offset.get(hi + 1)
+				&& !taken.contains(&next.id)
+				&& next.offset <= stop + PREFETCH_GAP
+				&& end(next).max(stop) - start <= PREFETCH_SPAN
+			{
+				hi += 1;
+				stop = stop.max(end(next));
+			}
+			while lo > 0
+				&& let Some(prev) = by_offset.get(lo - 1)
+				&& !taken.contains(&prev.id)
+				&& end(prev) + PREFETCH_GAP >= start
+				&& stop.max(end(prev)) - prev.offset <= PREFETCH_SPAN
+			{
+				lo -= 1;
+				start = prev.offset;
+				stop = stop.max(end(prev));
+			}
+			let group: Vec<Stored> = by_offset[lo..=hi].to_vec();
+			for stored in &group {
+				taken.insert(stored.id);
+				self.prefetch.asked.insert(stored.id);
+			}
+			let Some(remote) = &self.remote else {
+				return;
+			};
+			let (done, running) = (self.prefetch.done.clone(), self.prefetch.running.clone());
+			running.fetch_add(1, Ordering::Relaxed);
+			pack_url::fetch_range(
+				remote.url.clone(),
+				remote.auth.clone(),
+				start,
+				(stop - start) as usize,
+				move |result| {
+					let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+					for stored in &group {
+						let at = (stored.offset - start) as usize;
+						let piece = match &result {
+							Ok(bytes) => Ok(bytes[at..at + stored.len as usize].to_vec()),
+							Err(err) => Err(err.clone()),
+						};
+						done.insert(stored.id, piece);
+					}
+					running.fetch_sub(1, Ordering::Relaxed);
+				},
+			);
+		}
+	}
+
+	/// The bytes a prefetch brought for `stored`, if they came and are the icon
+	/// it names. A failed or wrong one is read again the slow way, which says
+	/// what went wrong.
+	fn take_prefetched(&mut self, stored: &Stored) -> Option<Vec<u8>> {
+		let fetched = self.prefetch_done().remove(&stored.id)?;
+		self.prefetch.asked.remove(&stored.id);
+		fetched
+			.ok()
+			.filter(|bytes| pack::hash(bytes) == stored.hash)
 	}
 
 	/// Reads out of the pack every stored icon decoding `id` needs: `id`
@@ -433,14 +610,30 @@ impl IconWorker {
 		let Some(at) = &self.pack else {
 			return Err("its icon pack is not here".to_owned());
 		};
-		let reader = self
-			.reader
-			.get_or_insert_with(|| open_pack(at))
-			.as_mut()
-			.map_err(|err| err.clone())?;
-		let bytes = pack::read_verified(reader, stored.offset, stored.len, &stored.hash)
-			.map_err(|err| format!("icon {}: {err}", stored.id))?;
-		if is_url(at)
+		let url = is_url(at);
+		let bytes = match self.take_prefetched(stored) {
+			Some(bytes) => bytes,
+			None => {
+				if self.reader.is_none() {
+					let Some(at) = &self.pack else {
+						return Err("its icon pack is not here".to_owned());
+					};
+					self.reader = Some(open_pack(at).map(|(reader, remote)| {
+						self.remote = remote;
+						reader
+					}));
+				}
+				let reader = self
+					.reader
+					.as_mut()
+					.expect("opened above")
+					.as_mut()
+					.map_err(|err| err.clone())?;
+				pack::read_verified(reader, stored.offset, stored.len, &stored.hash)
+					.map_err(|err| format!("icon {}: {err}", stored.id))?
+			}
+		};
+		if url
 			&& let Some(store) = &mut self.store
 			&& let Err(err) = store.put(&stored.hash, &bytes)
 		{
@@ -454,6 +647,12 @@ impl IconWorker {
 impl Worker for IconWorker {
 	type From = Decoded;
 	type To = ToIcons;
+
+	/// While a prefetch is out, look again soon: nothing announces its bytes
+	/// arriving.
+	fn idle(&self) -> Option<Duration> {
+		(!self.prefetch.asked.is_empty()).then_some(Duration::from_millis(10))
+	}
 
 	fn take(&mut self, message: ToIcons) {
 		let of = match &message {
@@ -479,6 +678,8 @@ impl Worker for IconWorker {
 			ToIcons::Pack(_, at) => {
 				self.pack = Some(at);
 				self.reader = None;
+				self.remote = None;
+				self.prefetch = Prefetch::default();
 				self.packs += 1;
 			}
 			ToIcons::Visible(_, ids) => {
@@ -497,6 +698,7 @@ impl Worker for IconWorker {
 	/// Decodes one icon. One asked for before its Resource record was read
 	/// waits for its bytes.
 	fn step(&mut self, send: &mut dyn FnMut(Decoded)) -> bool {
+		self.plan();
 		let priority = self.queue.iter().position(|&id| {
 			(self.visible.is_empty() || self.visible.contains(&id)) && self.can_decode(id)
 		});

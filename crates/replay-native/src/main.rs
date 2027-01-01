@@ -51,6 +51,7 @@ mod source;
 mod stats;
 #[cfg(not(target_arch = "wasm32"))]
 mod still;
+mod theme;
 #[cfg(not(target_arch = "wasm32"))]
 mod timelapse;
 mod timelapse_window;
@@ -118,6 +119,9 @@ pub struct Args {
 	/// Starts paused on --tick.
 	#[arg(long)]
 	pub paused: bool,
+	/// Hides the File menu, for a page that opens its one recording itself.
+	#[arg(long)]
+	pub no_file_menu: bool,
 	/// Opens the stats window.
 	#[arg(long)]
 	pub stats: bool,

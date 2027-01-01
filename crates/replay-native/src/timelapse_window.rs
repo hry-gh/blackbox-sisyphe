@@ -156,14 +156,14 @@ impl TimelapseWindow {
 
 		let mut open = self.open;
 		let mut started = None;
-		egui::Window::new("export clip / timelapse")
+		egui::Window::new("Export clip or timelapse")
 			.open(&mut open)
 			.default_pos([16.0, 90.0])
 			.resizable(false)
 			.show(ctx, |ui| {
 				if now.webgl {
 					ui.colored_label(
-						egui::Color32::from_rgb(210, 130, 30),
+						crate::theme::WARN,
 						"Exporting video in the browser requires WebGPU (unavailable on the \
 						 WebGL2 fallback).",
 					);
@@ -172,7 +172,7 @@ impl TimelapseWindow {
 				#[cfg(target_arch = "wasm32")]
 				if !crate::web::export::webcodecs_supported() {
 					ui.colored_label(
-						egui::Color32::LIGHT_RED,
+						crate::theme::ERROR,
 						"This browser does not support WebCodecs VideoEncoder.",
 					);
 					return;
@@ -348,10 +348,13 @@ impl TimelapseWindow {
 									.show_ui(ui, |ui| {
 										let fresh = self.follow_search.is_none();
 										let search = self.follow_search.get_or_insert_default();
-										let edit = ui.add(
-											egui::TextEdit::singleline(search)
-												.hint_text("search ckey or character..."),
-										);
+										let edit =
+											ui.add(egui::TextEdit::singleline(search).hint_text(
+												crate::theme::labelled(
+													crate::theme::icon::MAGNIFYING_GLASS,
+													"Search ckey or character",
+												),
+											));
 										if fresh {
 											edit.request_focus();
 										}
@@ -550,7 +553,14 @@ impl TimelapseWindow {
 				} else {
 					let can_start = now.done && !now.live_busy && self.can_export(now);
 					if ui
-						.add_enabled(can_start, egui::Button::new("Export MP4..."))
+						.add_enabled(
+							can_start,
+							egui::Button::new(crate::theme::labelled(
+								crate::theme::icon::DOWNLOAD_SIMPLE,
+								"Export MP4…",
+							))
+							.fill(crate::theme::ACCENT),
+						)
 						.clicked()
 					{
 						launch = self.start(now, config.clone(), suggested_name.clone(), wake);
@@ -558,8 +568,14 @@ impl TimelapseWindow {
 				}
 			}
 			Err(err) => {
-				ui.colored_label(egui::Color32::LIGHT_RED, err);
-				ui.add_enabled(false, egui::Button::new("Export MP4..."));
+				ui.colored_label(crate::theme::ERROR, err);
+				ui.add_enabled(
+					false,
+					egui::Button::new(crate::theme::labelled(
+						crate::theme::icon::DOWNLOAD_SIMPLE,
+						"Export MP4…",
+					)),
+				);
 			}
 		}
 
@@ -571,7 +587,7 @@ impl TimelapseWindow {
 					ui.label(made);
 				}
 				Err(err) => {
-					ui.colored_label(egui::Color32::LIGHT_RED, err);
+					ui.colored_label(crate::theme::ERROR, err);
 				}
 			}
 		}

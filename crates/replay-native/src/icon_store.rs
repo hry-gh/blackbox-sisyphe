@@ -115,6 +115,10 @@ impl IconStore {
 	}
 
 	/// The icon with this hash, if kept and still intact.
+	pub fn has(&self, hash: &[u8; 32]) -> bool {
+		self.entries.contains_key(hash)
+	}
+
 	pub fn get(&mut self, hash: &[u8; 32]) -> Option<Vec<u8>> {
 		let &(pos, len) = self.entries.get(hash)?;
 		let mut bytes = vec![0; len as usize];

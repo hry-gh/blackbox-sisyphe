@@ -7,7 +7,20 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Cursor;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::{
+	io::{self, Read, Seek, SeekFrom},
+	sync::{
+		Arc,
+		atomic::{AtomicU8, Ordering},
+	},
+};
+
+/// What a pack's host has done with a ranged request, 0 until it answers one,
+/// which `Prefetch` (`icons.rs`) waits to see before asking for ranges of its
+/// own.
+pub type RangeSupport = Arc<AtomicU8>;
+pub const RANGES: u8 = 1;
+pub const NO_RANGES: u8 = 2;
 
 /// The whole pack: in memory on the desktop, a `Blob` outside WebAssembly's
 /// memory in a browser.
@@ -47,6 +60,7 @@ pub struct RangeReader {
 	position: u64,
 	/// A ranged request has come back as one.
 	ranges: bool,
+	support: RangeSupport,
 	whole: Option<Whole>,
 	#[cfg(not(target_arch = "wasm32"))]
 	agent: ureq::Agent,
@@ -59,6 +73,7 @@ impl RangeReader {
 			auth,
 			position: 0,
 			ranges: false,
+			support: RangeSupport::default(),
 			whole: None,
 			#[cfg(not(target_arch = "wasm32"))]
 			agent: ureq::Agent::config_builder()
@@ -68,6 +83,10 @@ impl RangeReader {
 				.build()
 				.new_agent(),
 		}
+	}
+
+	pub fn support(&self) -> RangeSupport {
+		self.support.clone()
 	}
 
 	fn failed(&self, err: impl std::fmt::Display) -> io::Error {
@@ -158,16 +177,23 @@ impl Read for RangeReader {
 				Ok(Answer::Range(range, body)) => {
 					buf.copy_from_slice(&checked(pos, len, range, body)?);
 					self.ranges = true;
+					self.support.store(RANGES, Ordering::Relaxed);
 					self.position += len as u64;
 					return Ok(len);
 				}
-				Ok(Answer::Whole(whole)) => self.whole = Some(whole),
+				Ok(Answer::Whole(whole)) => {
+					self.support.store(NO_RANGES, Ordering::Relaxed);
+					self.whole = Some(whole);
+				}
 				Ok(Answer::Status(status)) if self.ranges => {
 					return Err(self.failed(format!("HTTP {status}")));
 				}
 				Err(err) if self.ranges => return Err(err),
 				Ok(Answer::Status(_)) | Err(_) => match self.ask(None)? {
-					Answer::Whole(whole) => self.whole = Some(whole),
+					Answer::Whole(whole) => {
+						self.support.store(NO_RANGES, Ordering::Relaxed);
+						self.whole = Some(whole);
+					}
 					Answer::Status(status) => return Err(self.failed(format!("HTTP {status}"))),
 					Answer::Range(..) => return Err(self.failed("a range nobody asked for")),
 				},
@@ -198,4 +224,82 @@ impl Seek for RangeReader {
 		};
 		Ok(self.position)
 	}
+}
+
+/// `len` bytes at `pos` without blocking: on a thread of its own on the
+/// desktop, and as a `fetch` in a browser. `done` gets them, checked as `read`
+/// checks its own.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_range(
+	url: String,
+	auth: Option<String>,
+	pos: u64,
+	len: usize,
+	done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static,
+) {
+	std::thread::Builder::new()
+		.name("icon fetch".to_owned())
+		.spawn(move || {
+			let result = match RangeReader::new(url, auth).ask(Some((pos, len))) {
+				Ok(Answer::Range(range, body)) => {
+					checked(pos, len, range, body).map_err(|err| err.to_string())
+				}
+				Ok(Answer::Whole(_)) => Err("the host sent the whole pack".to_owned()),
+				Ok(Answer::Status(status)) => Err(format!("HTTP {status}")),
+				Err(err) => Err(err.to_string()),
+			};
+			done(result);
+		})
+		.expect("an icon fetch thread starts");
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn fetch_range(
+	url: String,
+	auth: Option<String>,
+	pos: u64,
+	len: usize,
+	done: impl FnOnce(Result<Vec<u8>, String>) + 'static,
+) {
+	wasm_bindgen_futures::spawn_local(async move {
+		done(fetch_range_async(&url, auth.as_deref(), pos, len).await);
+	});
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_range_async(
+	url: &str,
+	auth: Option<&str>,
+	pos: u64,
+	len: usize,
+) -> Result<Vec<u8>, String> {
+	use wasm_bindgen::JsCast;
+	use wasm_bindgen_futures::JsFuture;
+	let failed = |err: wasm_bindgen::JsValue| format!("{url}: {err:?}");
+	let headers = web_sys::Headers::new().map_err(failed)?;
+	headers
+		.set("Range", &format!("bytes={pos}-{}", pos + len as u64 - 1))
+		.map_err(failed)?;
+	if let Some(auth) = auth {
+		headers.set("Authorization", auth).map_err(failed)?;
+	}
+	let init = web_sys::RequestInit::new();
+	init.set_headers(&headers);
+	// the HTTP cache lets one request at a time through to a URL, and every icon
+	// shares the pack's
+	init.set_cache(web_sys::RequestCache::NoStore);
+	let response: web_sys::Response =
+		JsFuture::from(crate::web::worker::scope().fetch_with_str_and_init(url, &init))
+			.await
+			.map_err(failed)?
+			.unchecked_into();
+	if response.status() != 206 {
+		return Err(format!("{url}: HTTP {}", response.status()));
+	}
+	let range = response.headers().get("content-range").ok().flatten();
+	let buffer = JsFuture::from(response.array_buffer().map_err(failed)?)
+		.await
+		.map_err(failed)?;
+	checked(pos, len, range, js_sys::Uint8Array::new(&buffer).to_vec())
+		.map_err(|err| err.to_string())
 }

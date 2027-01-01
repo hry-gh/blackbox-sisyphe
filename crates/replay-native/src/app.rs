@@ -30,6 +30,7 @@ use crate::{
 	sight::Sight,
 	source::{FromSource, Open, Source, Want},
 	stats::{Stats, process_memory},
+	theme::{self, icon, labelled},
 	types::AtomKind,
 	world::{Member, World},
 };
@@ -330,6 +331,8 @@ struct App {
 	aliases: Aliases,
 	/// `--unseal`: the server that opens the aliases.
 	unseal: Option<String>,
+	/// `--no-file-menu`.
+	file_menu: bool,
 	/// The last ckey key that worked, tried first on every anonymized file.
 	saved_key: Option<String>,
 	/// A key that just worked, written to storage on the next frame.
@@ -490,6 +493,7 @@ impl App {
 			resources.insert(gpu);
 			resources.insert(blitter);
 		}
+		crate::theme::apply(&cc.egui_ctx);
 		let ctx = cc.egui_ctx.clone();
 		let export_signal: Arc<crate::live_export::Signal> = Arc::default();
 		let wake_signal = export_signal.clone();
@@ -514,6 +518,7 @@ impl App {
 			ckeys: Vec::new(),
 			aliases: Aliases::new(args.unseal.clone(), wake.clone()),
 			unseal: args.unseal.clone(),
+			file_menu: !args.no_file_menu,
 			saved_key: cc
 				.storage
 				.and_then(|storage| storage.get_string(KEY_STORAGE)),
@@ -1550,7 +1555,7 @@ impl App {
 	fn follow_entries(&mut self, ui: &mut egui::Ui, query: &str) -> bool {
 		let query = query.to_lowercase();
 		let mut picked = ui
-			.selectable_value(&mut self.cam.follow, None, "free camera")
+			.selectable_value(&mut self.cam.follow, None, "Free camera")
 			.clicked();
 		let mut clients = self
 			.shown
@@ -1577,9 +1582,9 @@ impl App {
 				(None, _) => shown.to_owned(),
 			};
 			let label = if client.online {
-				name
+				egui::RichText::new(name)
 			} else {
-				format!("{name} (offline)")
+				egui::RichText::new(format!("{name} (offline)")).weak()
 			};
 			picked |= ui
 				.selectable_value(&mut self.cam.follow, Some(client.ckey.clone()), label)
@@ -1593,14 +1598,17 @@ impl App {
 	fn top_bar(&mut self, ui: &mut egui::Ui) {
 		ui.horizontal(|ui| {
 			if ui
-				.toggle_value(&mut self.show_players, "Players")
+				.toggle_value(&mut self.show_players, labelled(icon::USERS, "Players"))
 				.on_hover_text("Toggle players sidebar (P)")
 				.changed()
 			{
 				self.players_dirty = true;
 			}
 			ui.add_enabled_ui(self.live_export.is_none(), |ui| {
-				ui.menu_button("File", |ui| {
+				if !self.file_menu {
+					return;
+				}
+				ui.menu_button(labelled(icon::FOLDER_OPEN, "File"), |ui| {
 					if ui.button("Open file...").clicked() {
 						self.pick_file();
 						ui.close();
@@ -1620,9 +1628,10 @@ impl App {
 			ui.separator();
 			if !self.show_players {
 				let following = self.cam.follow.clone().map_or_else(
-					|| "free camera".to_owned(),
+					|| "Free camera".to_owned(),
 					|ckey| self.aliases.label(&ckey),
 				);
+				let following = labelled(icon::EYE, &following);
 				// clicking the search box or checkbox must not count as picking
 				// an entry
 				let follow_menu = egui::ComboBox::from_id_salt("follow")
@@ -1631,12 +1640,15 @@ impl App {
 					.show_ui(ui, |ui| {
 						let fresh = self.follow_search.is_none();
 						let search = self.follow_search.get_or_insert_default();
-						let edit = ui.add(egui::TextEdit::singleline(search).hint_text("search"));
+						let edit = ui.add(
+							egui::TextEdit::singleline(search)
+								.hint_text(labelled(icon::MAGNIFYING_GLASS, "Search")),
+						);
 						if fresh {
 							edit.request_focus();
 						}
 						let query = search.clone();
-						ui.checkbox(&mut self.show_game_names, "in-game names");
+						ui.checkbox(&mut self.show_game_names, "In-game names");
 						ui.separator();
 						if self.follow_entries(ui, &query) {
 							ui.close();
@@ -1652,33 +1664,38 @@ impl App {
 			}
 			let mut z = self.cam.z;
 			egui::ComboBox::from_id_salt("level")
-				.width(76.0)
-				.selected_text(format!("level {}", z + 1))
+				.width(92.0)
+				.selected_text(labelled(icon::STACK, &format!("Level {}", z + 1)))
 				.show_ui(ui, |ui| {
 					for level in 0..self.map.2 {
-						ui.selectable_value(&mut z, level, format!("level {}", level + 1));
+						ui.selectable_value(&mut z, level, format!("Level {}", level + 1));
 					}
 				});
 			if z != self.cam.z {
 				self.cam.follow = None;
 				self.cam.z = z;
 			}
-			let fit = egui::Button::new("fit");
+			let fit = egui::Button::new(icon::CORNERS_OUT);
 			if ui
 				.add_enabled(self.cam.zoomed && !self.zoom_locked(), fit)
+				.on_hover_text("Fit the map to the window")
+				.on_disabled_hover_text("Fit the map to the window")
 				.clicked()
 			{
 				self.cam.zoomed = false;
 				self.zoom_glide = None;
 			}
 			let lock = ui
-				.toggle_value(&mut self.lock_fit, "lock fit")
+				.toggle_value(&mut self.lock_fit, labelled(icon::LOCK_SIMPLE, "Lock fit"))
 				.on_hover_text(
-					"While following, keep the zoom fitted to the player's screen, with the chat taking \
-				 the rest of the width",
+					"While following, keep the zoom fitted to the player's screen, with the chat \
+					 taking the rest of the width",
 				);
 			let pixels = ui
-				.toggle_value(&mut self.pixel_perfect, "pixel perfect")
+				.toggle_value(
+					&mut self.pixel_perfect,
+					labelled(icon::GRID_NINE, "Pixel perfect"),
+				)
 				.on_hover_text("Zoom only to whole screen pixels per map pixel");
 			if lock.changed() || pixels.changed() {
 				self.zoom_modes_dirty = true;
@@ -1689,14 +1706,25 @@ impl App {
 
 			ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 				#[cfg(any(windows, target_os = "linux", target_arch = "wasm32"))]
-				ui.toggle_value(&mut self.show_chat, "chat");
-				ui.toggle_value(&mut self.show_stats, "stats");
-				ui.toggle_value(&mut self.timelapse.open, "export");
+				ui.toggle_value(&mut self.show_chat, labelled(icon::CHAT_TEXT, "Chat"));
+				ui.toggle_value(&mut self.show_stats, icon::CHART_BAR)
+					.on_hover_text("Stats");
+				ui.toggle_value(
+					&mut self.timelapse.open,
+					labelled(icon::FILM_STRIP, "Export"),
+				);
 				ui.separator();
 				if self.has_cube {
-					ui.toggle_value(&mut self.player_planes, "player planes");
+					ui.toggle_value(
+						&mut self.player_planes,
+						labelled(icon::STACK, "Player planes"),
+					)
+					.on_hover_text(
+						"Draw the free camera through a recorded player's own planes instead of \
+						 the game's built-in ones",
+					);
 				}
-				ui.toggle_value(&mut self.night_vision, "night vision")
+				ui.toggle_value(&mut self.night_vision, labelled(icon::MOON, "Night vision"))
 					.on_hover_text("Toggle night vision (N)");
 			});
 		});
@@ -1706,10 +1734,10 @@ impl App {
 	fn players_sidebar(&mut self, ui: &mut egui::Ui) {
 		ui.add(
 			egui::TextEdit::singleline(&mut self.players_search)
-				.hint_text("search players...")
+				.hint_text(labelled(icon::MAGNIFYING_GLASS, "Search players"))
 				.desired_width(f32::INFINITY),
 		);
-		ui.checkbox(&mut self.show_game_names, "in-game names");
+		ui.checkbox(&mut self.show_game_names, "In-game names");
 		ui.separator();
 		let query = self.players_search.clone();
 		egui::ScrollArea::vertical()
@@ -1729,7 +1757,7 @@ impl App {
 			let span = (last - first).max(1.0);
 			let avail = ui.available_width();
 			let gap = ui.spacing().item_spacing.x;
-			let fine_label_w = 38.0;
+			let fine_label_w = 30.0;
 			let has_fine = last > first;
 			let fine_w = if has_fine {
 				(avail * 0.24).clamp(120.0, 280.0)
@@ -1750,7 +1778,7 @@ impl App {
 				self.player.ms = first + at;
 			}
 			if has_fine {
-				ui.weak("+/-1m");
+				ui.weak("±1m");
 				let center = self.fine_center.unwrap_or(self.player.ms);
 				let lo = (center - FINE_SPAN_MS / 2.0)
 					.min(last - FINE_SPAN_MS)
@@ -1768,11 +1796,15 @@ impl App {
 			}
 		});
 		ui.horizontal(|ui| {
-			let play_label = if self.player.playing { "Pause" } else { "Play" };
-			if ui
-				.add_sized([48.0, 20.0], egui::Button::new(play_label))
-				.clicked()
-			{
+			let (play_icon, play_tip) = if self.player.playing {
+				(icon::PAUSE, "Pause (Space)")
+			} else {
+				(icon::PLAY, "Play (Space)")
+			};
+			let play = egui::Button::new(egui::RichText::new(play_icon).size(15.0))
+				.fill(theme::ACCENT)
+				.min_size(egui::vec2(40.0, 24.0));
+			if ui.add(play).on_hover_text(play_tip).clicked() {
 				if self.done && self.player.ms >= last {
 					self.player.ms = first;
 				}
@@ -1783,10 +1815,18 @@ impl App {
 					self.jump(ms);
 				}
 			}
-			if ui.button("<").clicked() {
+			if ui
+				.button(icon::CARET_LEFT)
+				.on_hover_text("Previous tick")
+				.clicked()
+			{
 				self.step_to(self.tick_at(self.player.ms).saturating_sub(1));
 			}
-			if ui.button(">").clicked() {
+			if ui
+				.button(icon::CARET_RIGHT)
+				.on_hover_text("Next tick")
+				.clicked()
+			{
 				self.step_to(self.tick_at(self.player.ms) + 1);
 			}
 			for (label, ms) in [("+10s", SHORT_JUMP_MS), ("+1m", LONG_JUMP_MS)] {
@@ -1803,14 +1843,23 @@ impl App {
 				.ticks
 				.get(self.tick_at(self.player.ms))
 				.map_or(0, |tick| tick.seq);
-			ui.monospace(format!(
-				"{} / {}  tick {tick}",
-				mmss(self.player.ms - first),
-				mmss(last - first)
-			));
+			ui.label(
+				egui::RichText::new(format!(
+					"{} / {}",
+					mmss(self.player.ms - first),
+					mmss(last - first)
+				))
+				.monospace()
+				.strong(),
+			);
+			ui.label(
+				egui::RichText::new(format!("tick {tick}"))
+					.monospace()
+					.weak(),
+			);
 			match self.net.as_ref().map(|net| (net.state, net)) {
 				Some((NetState::Loading, net)) => {
-					ui.label(match net.total {
+					ui.weak(match net.total {
 						Some(total) if total > 0 => {
 							format!("downloading {}%", (net.received * 100 / total).min(100))
 						}
@@ -1818,36 +1867,45 @@ impl App {
 					});
 				}
 				Some((NetState::Live | NetState::Stalled, net)) => {
-					ui.label(if net.state == NetState::Live {
-						"live"
-					} else {
-						"waiting for the server"
-					});
-					if ui.button("Live").clicked() {
+					if net.state != NetState::Live {
+						ui.weak("waiting for the server");
+					}
+					let live = egui::Button::new(labelled(icon::BROADCAST, "Live")).fill(
+						if net.state == NetState::Live {
+							theme::LIVE
+						} else {
+							ui.visuals().widgets.inactive.bg_fill
+						},
+					);
+					if ui
+						.add(live)
+						.on_hover_text("Jump to the live edge")
+						.clicked()
+					{
 						self.player.ms = (last - LIVE_BEHIND_MS).max(first);
 						self.player.playing = true;
 					}
 				}
 				Some((NetState::Checking | NetState::Done, _)) => {}
 				None if !self.done && self.file.is_some() => {
-					ui.label(format!("reading in: {} ticks", self.ticks.len()));
+					ui.weak(format!("reading in: {} ticks", self.ticks.len()));
 				}
 				None => {}
 			}
 
 			ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 				egui::ComboBox::from_id_salt("speed")
-					.width(54.0)
-					.selected_text(format!("{}x", self.player.speed))
+					.width(58.0)
+					.selected_text(format!("{}×", self.player.speed))
 					.show_ui(ui, |ui| {
 						for speed in SPEEDS {
-							ui.selectable_value(&mut self.player.speed, speed, format!("{speed}x"));
+							ui.selectable_value(&mut self.player.speed, speed, format!("{speed}×"));
 						}
 					});
 				let edit = ui.add(
 					egui::TextEdit::singleline(&mut self.goto)
-						.hint_text("time or tick")
-						.desired_width(90.0),
+						.hint_text(labelled(icon::CLOCK, "Go to time or tick"))
+						.desired_width(170.0),
 				);
 				if edit.changed() {
 					self.goto_failed = None;
@@ -1857,7 +1915,7 @@ impl App {
 					self.go_to();
 				}
 				if let Some(err) = &self.goto_failed {
-					ui.colored_label(egui::Color32::LIGHT_RED, err);
+					ui.colored_label(theme::ERROR, err);
 				}
 			});
 		});
@@ -2440,7 +2498,7 @@ impl App {
 			let target = prompt.domain.as_deref().unwrap_or(prompt.target.url());
 			ui.label(format!("Authentication required for {target}"));
 			if prompt.rejected {
-				ui.colored_label(egui::Color32::LIGHT_RED, "Invalid username or password");
+				ui.colored_label(theme::ERROR, "Invalid username or password");
 			}
 			let enter = ui.input(|i| i.key_pressed(Key::Enter));
 			egui::Grid::new("auth prompt")
@@ -2502,7 +2560,7 @@ impl App {
 
 	fn stats_window(&mut self, ctx: &egui::Context) {
 		let mut open = self.show_stats;
-		egui::Window::new("stats").open(&mut open).show(ctx, |ui| {
+		egui::Window::new("Stats").open(&mut open).show(ctx, |ui| {
 			egui::Grid::new("timings").striped(true).show(ui, |ui| {
 				ui.label("ms");
 				ui.label("last");
@@ -2729,24 +2787,25 @@ impl eframe::App for App {
 			storage.set_string(BROWSE_BOOKMARKS_STORAGE, bookmarks);
 			storage.flush();
 		}
-		egui::Panel::top("controls").show(ui, |ui| self.top_bar(ui));
+		egui::Panel::top("controls")
+			.frame(theme::bar_frame())
+			.show(ui, |ui| self.top_bar(ui));
 		if self.fallback.is_some() || self.failed.is_some() || self.pack_missing.is_some() {
 			egui::Panel::top("banners").show(ui, |ui| {
 				if let Some(reason) = &self.fallback {
-					ui.colored_label(
-						egui::Color32::from_rgb(180, 90, 0),
-						format!("WebGL2 fallback renderer: {reason}"),
-					);
+					ui.colored_label(theme::WARN, format!("WebGL2 fallback renderer: {reason}"));
 				}
 				if let Some(err) = &self.failed {
-					ui.colored_label(egui::Color32::LIGHT_RED, err);
+					ui.colored_label(theme::ERROR, err);
 				}
 				if let Some(missing) = &self.pack_missing {
-					ui.colored_label(egui::Color32::LIGHT_RED, missing);
+					ui.colored_label(theme::ERROR, missing);
 				}
 			});
 		}
-		egui::Panel::bottom("timeline").show(ui, |ui| self.timeline_bar(ui));
+		egui::Panel::bottom("timeline")
+			.frame(theme::bar_frame())
+			.show(ui, |ui| self.timeline_bar(ui));
 		if self.show_players {
 			egui::Panel::left("players")
 				.resizable(true)
