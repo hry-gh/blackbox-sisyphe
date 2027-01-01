@@ -8,6 +8,7 @@ use crate::{
 	Args, TickPick,
 	aliases::Aliases,
 	anim::Looker,
+	audio::{self, Audio},
 	auth::{self, Credentials, SavedAuth},
 	browse::{self, BrowseAction, BrowsePoll, BrowseState},
 	camera::{self, Camera, MAX_ZOOM, MIN_ZOOM},
@@ -82,6 +83,9 @@ const AUTH_STORAGE: &str = "replay-http-auth";
 const PLAYERS_STORAGE: &str = "replay-show-players";
 /// "lock fit" and "pixel perfect", as two characters of 0 and 1.
 const ZOOM_STORAGE: &str = "replay-zoom-modes";
+/// The sound volume from 0 to 1, then ",1" when muted.
+const SOUND_STORAGE: &str = "replay-sound";
+const MAX_SOUND_SPEED: f32 = 2.0;
 /// The narrowest the chat gets while the zoom is locked to a followed player's
 /// screen.
 const LOCKED_MIN_CHAT: f32 = 240.0;
@@ -386,6 +390,8 @@ struct App {
 	show_players: bool,
 	players_dirty: bool,
 	chat: Chat,
+	audio: Audio,
+	sound_dirty: bool,
 	#[cfg(any(windows, target_os = "linux", target_arch = "wasm32"))]
 	chat_panel: Option<ChatPanel>,
 	profile: Option<Profile>,
@@ -507,6 +513,15 @@ impl App {
 			.storage
 			.and_then(|storage| storage.get_string(ZOOM_STORAGE))
 			.unwrap_or_default();
+		let sound = cc
+			.storage
+			.and_then(|storage| storage.get_string(SOUND_STORAGE))
+			.unwrap_or_default();
+		let (volume, muted) = sound.split_once(',').unwrap_or((&sound, ""));
+		let volume = volume
+			.parse()
+			.map_or(0.6, |volume: f32| volume.clamp(0.0, 1.0));
+		let muted = muted == "1";
 		let mut app = Self {
 			tile_flag: args.tile as f32,
 			file: None,
@@ -585,6 +600,8 @@ impl App {
 					.is_some_and(|raw| raw == "1"),
 			players_dirty: false,
 			chat: Chat::default(),
+			audio: Audio::new(volume, muted),
+			sound_dirty: false,
 			#[cfg(any(windows, target_os = "linux", target_arch = "wasm32"))]
 			chat_panel: None,
 			profile: args.profile.then(Profile::default),
@@ -791,6 +808,7 @@ impl App {
 		self.source = Some(Source::open(open, self.use_cache, move || wake()));
 		self.icons.open(self.file_number);
 		self.chat.open(self.file_number);
+		self.audio.open();
 		self.atlas.clear();
 		self.maptext = Maptext::default();
 		self.ticks.clear();
@@ -853,6 +871,7 @@ impl App {
 			{
 				// fetched by the icon worker the first time an icon needs it
 				Some(Ok(url)) => {
+					self.audio.pack(url.clone(), auth.clone());
 					let at = match auth {
 						Some(auth) => js_sys::Array::of2(&url.into(), &auth.into()).into(),
 						None => url.into(),
@@ -908,6 +927,8 @@ impl App {
 					icon_pack,
 					stored,
 					chat,
+					sounds,
+					sound_files,
 					net,
 					done,
 					warnings,
@@ -918,6 +939,7 @@ impl App {
 						self.net = net;
 					}
 					self.chat.extend(*chat);
+					self.audio.extend(*sounds, sound_files);
 					if let Some(game) = replay_view::game(&codebase) {
 						self.maptext.set_stylesheet(game.map_style);
 					}
@@ -942,6 +964,7 @@ impl App {
 					}
 					self.map = map;
 					self.read_ms = read_ms;
+					self.audio.stored(&stored);
 					// an op list may name a stored icon
 					self.icons.stored(stored);
 					self.icons.resources(resources);
@@ -1717,11 +1740,81 @@ impl App {
 				);
 				#[cfg(target_arch = "wasm32")]
 				self.share_button(ui);
+				#[cfg(target_arch = "wasm32")]
+				self.sound_control(ui);
 				ui.separator();
 				ui.toggle_value(&mut self.night_vision, labelled(icon::MOON, "Night vision"))
 					.on_hover_text("Toggle night vision (N)");
 			});
 		});
+	}
+
+	#[cfg(target_arch = "wasm32")]
+	fn sound_control(&mut self, ui: &mut egui::Ui) {
+		if !self.audio.any() {
+			return;
+		}
+		let mut volume = self.audio.volume;
+		ui.spacing_mut().slider_width = 70.0;
+		let slider = ui
+			.add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false))
+			.on_hover_text("Volume");
+		if slider.changed() {
+			self.audio.volume = volume;
+			self.audio.muted = volume == 0.0;
+			self.sound_dirty = true;
+		}
+		let icon = if self.audio.muted {
+			icon::SPEAKER_SLASH
+		} else {
+			icon::SPEAKER_HIGH
+		};
+		if ui
+			.button(icon)
+			.on_hover_text(if self.audio.muted { "Unmute" } else { "Mute" })
+			.clicked()
+		{
+			self.audio.muted = !self.audio.muted;
+			if !self.audio.muted && self.audio.volume == 0.0 {
+				self.audio.volume = 0.6;
+			}
+			self.sound_dirty = true;
+		}
+	}
+
+	/// With the free camera, plays the nearest player's sounds, shifted to be
+	/// heard from the middle of the screen.
+	fn hear(&mut self) {
+		let seq = self
+			.ticks
+			.get(self.tick_at(self.player.ms))
+			.map_or(0, |tick| tick.seq);
+		let audible = self.player.playing
+			&& self.player.speed <= MAX_SOUND_SPEED
+			&& self.live_export.is_none();
+		let listener = match &self.cam.follow {
+			Some(ckey) => Some((ckey.clone(), [0.0; 2])),
+			None => self.shown.as_ref().and_then(|shown| {
+				shown
+					.world
+					.clients
+					.iter()
+					.filter_map(|client| {
+						let (x, y, z) = client.tile.filter(|_| client.online)?;
+						let shift = [x as f32 + 0.5 - self.cam.x, y as f32 + 0.5 - self.cam.y];
+						(z == self.cam.z).then_some((client.ckey.clone(), shift))
+					})
+					.min_by(|(_, a), (_, b)| {
+						let far = |[x, y]: [f32; 2]| x * x + y * y;
+						far(*a).total_cmp(&far(*b))
+					})
+			}),
+		};
+		let listener = listener.as_ref().map(|(ckey, shift)| audio::Listener {
+			ckey,
+			shift: *shift,
+		});
+		self.audio.update(listener, seq, audible);
 	}
 
 	/// Copies a link to this moment: the tick, and the player followed or the
@@ -2752,6 +2845,7 @@ impl eframe::App for App {
 				self.player.playing = false;
 			}
 		}
+		self.hear();
 		self.check_neko(ctx);
 		self.neko.update(
 			dt,
@@ -2815,6 +2909,14 @@ impl eframe::App for App {
 			);
 			storage.flush();
 			self.zoom_modes_dirty = false;
+		}
+		if self.sound_dirty
+			&& let Some(storage) = frame.storage_mut()
+		{
+			let muted = if self.audio.muted { ",1" } else { "" };
+			storage.set_string(SOUND_STORAGE, format!("{}{muted}", self.audio.volume));
+			storage.flush();
+			self.sound_dirty = false;
 		}
 		if self.players_dirty
 			&& let Some(storage) = frame.storage_mut()

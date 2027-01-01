@@ -179,6 +179,15 @@ pub struct ChatLine {
 	pub images: Vec<(String, usize)>,
 }
 
+/// `message` is the raw body of BYOND's sound message, with positions relative
+/// to the player it was sent to.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "cache", derive(serde::Serialize, serde::Deserialize))]
+pub struct SoundLine {
+	pub tick: u32,
+	pub message: Vec<u8>,
+}
+
 /// What the startup pass has learned so far. It only grows, and a finished
 /// file stops it growing. A read-in cache saves the snapshots and resources
 /// apart, so a seek loads only the snapshot it needs.
@@ -206,6 +215,9 @@ pub struct Replay {
 	/// through every message of the round.
 	pub global_chat: Vec<usize>,
 	pub chat_of: FastMap<String, Vec<usize>>,
+	pub sounds: Vec<SoundLine>,
+	/// Indices into `sounds`, by the ckey controlling the mob at the time.
+	pub sounds_of: FastMap<String, Vec<usize>>,
 	/// The chat's pictures: `{icon, state, dir, frame}` for an icon, or
 	/// `frame::picture`'s answer for an obj or mob.
 	#[cfg_attr(feature = "cache", serde(with = "json_text"))]
@@ -346,6 +358,8 @@ impl Replay {
 			chat: Vec::new(),
 			global_chat: Vec::new(),
 			chat_of: FastMap::default(),
+			sounds: Vec::new(),
+			sounds_of: FastMap::default(),
 			pictures: Vec::new(),
 			snapshots: vec![Arc::new(reader.snapshot())],
 			resources: FastMap::default(),
@@ -519,6 +533,17 @@ impl<R: Read + Seek + Clone> Scan<R> {
 						html,
 						images,
 					});
+				}
+				Record::Sound { mob_slot, message } => {
+					if let Some(view) = reader.state.views.get(&mob_slot) {
+						let ckey = String::from_utf8_lossy(&view.ckey).into_owned();
+						replay
+							.sounds_of
+							.entry(ckey)
+							.or_default()
+							.push(replay.sounds.len());
+						replay.sounds.push(SoundLine { tick, message });
+					}
 				}
 				Record::Resource { id, kind, bytes } => {
 					replay.resources.insert(id, (kind, bytes.into()));

@@ -11,7 +11,7 @@ use crate::replay::{FIRST_SPACING, Reader, Scan};
 pub use crate::{
 	frame::{Rect, animation_appearances, cell_of, thing_tile, tile_of},
 	game::{Game, game},
-	replay::{ChatLine, Players, Replay, Snapshot, SnapshotInfo, Stored, TickInfo},
+	replay::{ChatLine, Players, Replay, Snapshot, SnapshotInfo, SoundLine, Stored, TickInfo},
 	runechat::{Plane, images as runechat_images},
 };
 use dmi::icon::Icon;

@@ -64,6 +64,11 @@ can pass the 4 GiB a 32-bit program gets.
   draw through a player's own recorded plane masters instead, night vision,
   glasses and all. It has no button: the built-in planes match the game's, and
   the player borrowed is whoever's eye is first on the level.
+- **Sound** (browser only): the speaker button mutes, and the
+  slider beside it sets the volume; both are remembered. It plays what the followed player heard,
+  or with the free camera the nearest player on the level, heard from the middle of the screen.
+  Nothing plays while paused or past 2x. A seek plays nothing it skipped, but starts again the loops
+  still running then. Reverb (`echo`, `environment`) is not played.
 - **night vision:** the button, or `N`, lifts dark areas to a 40% minimum
   light level while keeping colored lights and glowing sprites visible, on both
   the free camera and followed players. `--night-vision` turns it on from the

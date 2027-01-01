@@ -26,7 +26,7 @@ use crate::{
 	worker::{Link, Worker},
 	world::{self, Looks, Request, World},
 };
-use replay_view::{ChatLine, Stored, TickInfo, Viewer};
+use replay_view::{ChatLine, SoundLine, Stored, TickInfo, Viewer};
 #[cfg(not(target_arch = "wasm32"))]
 use replay_view::{Snapshot, SnapshotInfo};
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,10 @@ pub enum FromSource {
 		icon_pack: String,
 		stored: Vec<Stored>,
 		chat: Box<NewChat>,
+		sounds: Box<NewSounds>,
+		/// Only the files embedded in the replay; the rest are in the icon pack.
+		#[serde(with = "wire::resources")]
+		sound_files: Vec<(u32, std::sync::Arc<[u8]>)>,
 		/// How the download is going, for a URL.
 		net: Option<Net>,
 		done: bool,
@@ -292,6 +296,15 @@ pub(crate) struct Said {
 	global_chat: usize,
 	chat_of: FastMap<String, usize>,
 	pictures: usize,
+	sounds: usize,
+	sounds_of: FastMap<String, usize>,
+}
+
+/// `of` indexes every sound sent so far, not just `lines`.
+#[derive(Default, Serialize, Deserialize)]
+pub struct NewSounds {
+	pub lines: Vec<SoundLine>,
+	pub of: Vec<(String, Vec<usize>)>,
 }
 
 /// What the read-in cache gets once reading in finishes.
@@ -589,6 +602,7 @@ fn progress(
 		&replay.pictures,
 		said,
 	);
+	let sounds = new_sounds(&replay.sounds, &replay.sounds_of, said);
 	let icon_pack = replay.icon_pack.clone();
 	let tick_ms = replay.tick_ms();
 	// the newest snapshot's: the cursor's map is wherever the last seek
@@ -600,6 +614,9 @@ fn progress(
 		.take_new_resources()
 		.into_iter()
 		.partition::<Vec<_>, _>(|&(_, kind, _)| kind == replay_format::RESOURCE_FONT);
+	let (sound_files, resources) = resources
+		.into_iter()
+		.partition::<Vec<_>, _>(|&(_, kind, _)| kind == replay_format::RESOURCE_SOUND);
 	let without_kind = |list: Vec<(u32, u8, std::sync::Arc<[u8]>)>| {
 		list.into_iter().map(|(id, _, bytes)| (id, bytes)).collect()
 	};
@@ -615,6 +632,8 @@ fn progress(
 		icon_pack,
 		stored,
 		chat: Box::new(chat),
+		sounds: Box::new(sounds),
+		sound_files: without_kind(sound_files),
 		net,
 		done,
 		warnings,
@@ -665,6 +684,24 @@ pub(crate) fn new_chat(
 		of,
 		pictures: icons,
 	}
+}
+
+fn new_sounds(
+	sounds: &[SoundLine],
+	sounds_of: &FastMap<String, Vec<usize>>,
+	said: &mut Said,
+) -> NewSounds {
+	let lines = sounds.get(said.sounds..).unwrap_or_default().to_vec();
+	said.sounds = said.sounds.max(sounds.len());
+	let mut of = Vec::new();
+	for (ckey, feed) in sounds_of {
+		let from = said.sounds_of.get(ckey).copied().unwrap_or(0);
+		if feed.len() > from {
+			of.push((ckey.clone(), feed[from..].to_vec()));
+			said.sounds_of.insert(ckey.clone(), feed.len());
+		}
+	}
+	NewSounds { lines, of }
 }
 
 fn answer(viewer: &mut Viewer<Reader>, want: &Want, looks: &mut Looks) -> FromSource {

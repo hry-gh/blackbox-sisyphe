@@ -9,6 +9,7 @@
 mod aliases;
 mod anim;
 mod app;
+mod audio;
 mod auth;
 mod browse;
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +48,9 @@ mod profile;
 #[allow(dead_code)]
 mod sheets;
 mod sight;
+#[cfg(any(target_arch = "wasm32", test))]
+mod reverb;
+mod sound;
 mod source;
 mod stats;
 #[cfg(not(target_arch = "wasm32"))]

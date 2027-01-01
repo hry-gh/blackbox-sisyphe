@@ -32,6 +32,10 @@ pub mod icon {
 	pub const MOON: &str = "\u{E330}";
 	pub const PAUSE: &str = "\u{E39E}";
 	pub const PLAY: &str = "\u{E3D0}";
+	#[cfg(target_arch = "wasm32")]
+	pub const SPEAKER_HIGH: &str = "\u{E44A}";
+	#[cfg(target_arch = "wasm32")]
+	pub const SPEAKER_SLASH: &str = "\u{E45A}";
 	pub const STACK: &str = "\u{E466}";
 	pub const USERS: &str = "\u{E4D6}";
 }
