@@ -98,7 +98,8 @@ pub struct Args {
 	#[arg(long)]
 	pub unseal: Option<String>,
 	/// The free camera draws through a player's own plane masters instead of
-	/// the game's built-in ones, as the page's player planes box does.
+	/// the game's built-in ones, as the page's player planes box does: for a
+	/// recording the built-in ones no longer match, and for compare.ps1.
 	#[arg(long)]
 	pub player_planes: bool,
 	/// Lifts dark areas with partial night vision, on both the free camera and

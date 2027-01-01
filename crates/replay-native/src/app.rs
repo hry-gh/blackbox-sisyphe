@@ -1718,16 +1718,6 @@ impl App {
 				#[cfg(target_arch = "wasm32")]
 				self.share_button(ui);
 				ui.separator();
-				if self.has_cube {
-					ui.toggle_value(
-						&mut self.player_planes,
-						labelled(icon::STACK, "Player planes"),
-					)
-					.on_hover_text(
-						"Draw the free camera through a recorded player's own planes instead of \
-						 the game's built-in ones",
-					);
-				}
 				ui.toggle_value(&mut self.night_vision, labelled(icon::MOON, "Night vision"))
 					.on_hover_text("Toggle night vision (N)");
 			});

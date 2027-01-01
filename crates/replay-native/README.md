@@ -60,10 +60,10 @@ can pass the 4 GiB a 32-bit program gets.
 - **Free camera:** drag, or hold WASD or the arrows (Shift for faster); PageUp and PageDown change level;
   the wheel zooms from 0.5x to 8x around the cursor. It draws through the
   game's own plane masters, built in (see The free camera's planes, below).
-- **player planes:** shows only for a game with built-in planes. It makes the
-  free camera draw through a player's own recorded plane masters instead, night
-  vision, glasses and all. `--player-planes` does the same from the command
-  line.
+- **`--player-planes`:** for a game with built-in planes, makes the free camera
+  draw through a player's own recorded plane masters instead, night vision,
+  glasses and all. It has no button: the built-in planes match the game's, and
+  the player borrowed is whoever's eye is first on the level.
 - **night vision:** the button, or `N`, lifts dark areas to a 40% minimum
   light level while keeping colored lights and glowing sprites visible, on both
   the free camera and followed players. `--night-vision` turns it on from the
@@ -246,10 +246,10 @@ remain, and both are the player's own. One is their settings (one player with
 a light cutoff of 30, one with bloom off). The other is the light cutoff
 filter pair the game adds even at 0, where it changes nothing. A Monkestation
 recording from before its plane rework (`aa8051322e7`, 2026-11-22) uses other
-plane numbers, and the free camera draws it wrong through these; tick
-**player planes** for one.
+plane numbers, and the free camera draws it wrong through these; use
+`--player-planes` (or the page's player planes box) for one.
 
-With **player planes** on, a borrowed screen draws a lower deck only when its
+With player planes on, a borrowed screen draws a lower deck only when its
 player's eye is on that level; anyone else's has it shrunk or hidden. So on a
 level whose turfs sit below the table's lowest plane, and that the borrowed
 player's eye is not on, the built-in planes stand in there too.
