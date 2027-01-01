@@ -47,6 +47,7 @@ fn kind(record: &Record) -> &'static str {
 		Record::Chat { .. } => "Chat",
 		Record::Client { .. } => "Client",
 		Record::MobName { .. } => "MobName",
+		Record::Sound { .. } => "Sound",
 		Record::Alias { .. } => "Alias",
 		Record::Flick { .. } => "Flick",
 		Record::Particles { .. } => "Particles",

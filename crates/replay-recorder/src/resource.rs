@@ -7,7 +7,7 @@
 //! Layout: reference/structs/resource_cache.md.
 
 use crate::{appearance::Written, memory::read, symbols};
-use replay_format::{NONE, RESOURCE_DMI, Record, ddmi};
+use replay_format::{NONE, RESOURCE_DMI, RESOURCE_SOUND, Record, ddmi};
 use std::ffi::{c_int, c_long, c_void};
 
 /// Off the appearance manager, which `value_is_icon` reaches it through.
@@ -70,8 +70,9 @@ pub unsafe fn ensure(id: u32, written: &mut Written, out: &mut Vec<u8>) -> bool 
 		}
 	}
 	written.resources.insert(id);
-	// lets the writer thread skip decoding every tick that wrote no such icon
-	if kind == RESOURCE_DMI && id < compiled_count() {
+	// lets the writer thread skip decoding every tick that wrote nothing the
+	// pack could take
+	if matches!(kind, RESOURCE_DMI | RESOURCE_SOUND) && id < compiled_count() {
 		written.compiled_icon = true;
 	}
 	Record::Resource { id, kind, bytes }.encode(out);

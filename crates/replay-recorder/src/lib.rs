@@ -22,6 +22,7 @@ mod recording;
 mod releases;
 mod resource;
 mod scan;
+mod sound;
 mod symbols;
 mod tracy;
 mod vis;

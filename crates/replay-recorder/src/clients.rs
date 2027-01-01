@@ -483,7 +483,7 @@ unsafe fn read_clients(sent: &mut Sent, freed: &Freed) {
 }
 
 /// A Value field as a Ref; only the low byte of the tag dword is the tag.
-unsafe fn value_ref(at: usize) -> Ref {
+pub unsafe fn value_ref(at: usize) -> Ref {
 	let value: Value = unsafe { read(at) };
 	Ref {
 		tag: value.tag as u8,

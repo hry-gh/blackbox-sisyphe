@@ -118,15 +118,15 @@ proc comments its arguments and return value. The library name comes from
 
 `replay_recorder_start`'s last argument, `icon_pack`, names a file beside the recording (letters,
 digits, `.`, `_` and `-`, not ending in `.replay`). It is `"icons.pack"` unless the caller passes
-another name, and `""` keeps every icon inside the round. With a name, a compiled `.dmi` that an
-earlier round already put in that pack is written as a
+another name, and `""` keeps every icon inside the round. With a name, a compiled `.dmi` or sound
+file that an earlier round already put in that pack is written as a
 StoredResource pointer instead of its bytes, the same result `replay-dump repack --share-icons`
 gives afterward ([Sharing the compiled icons between rounds](#sharing-the-compiled-icons-between-rounds)),
 with nobody running it. The first round on a new pack keeps every icon inside and fills the pack.
 The next round on the same game build points into it, and a new build adds only its changed icons.
 
 - **The game thread only sets a flag.** `resource::ensure` marks a tick that wrote a compiled
-	`.dmi`. The rest happens on two other threads.
+	`.dmi` or sound file. The rest happens on two other threads.
 - **The writer thread swaps icons only in marked ticks.** It swaps each icon the pack holds for a
 	StoredResource and hands the icons the pack lacks to the pack worker. It skips this for a
 	tick when more than half of `budget_mib` is waiting,
@@ -494,6 +494,7 @@ has not been measured.
 | `image_notify_clients` | Every change to an existing image's appearance, attachment or `vis_contents` ends here. It notes the image id |
 | `image_delete` | An image slot is free and may be reused in the same tick. Reports before calling through |
 | `client_set_insert`, `client_set_erase` | Every add to or removal from a client's `client.screen` or `client.images` container. Notes the container address when a node is inserted or erased |
+| `send_message_to_client` | Sounds: `client << sound` builds a type-109 message and sends it to each client at once, not with the map. It calls through first and, when that client was sent the message, copies a sound's bytes with the client's mob (`sound.rs`). Found by its own signature in `symbols.rs`, not the catalog |
 
 On Linux, the 21 atom note patches from step 1 come on top of these.
 

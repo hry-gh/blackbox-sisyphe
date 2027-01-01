@@ -11,7 +11,7 @@ use crate::{
 	recording::{
 		self, ATOMS_SKIPPED, CURRENT, EVENTS, OFF_THREAD, OFF_THREAD_COUNT, Recording, StopReason,
 	},
-	releases, resource, symbols,
+	releases, resource, sound, symbols,
 	tracy::{Phase, Zone},
 	vis,
 };
@@ -216,6 +216,12 @@ pub unsafe fn tick(recording: &mut Recording, between_procs: bool) -> usize {
 		&mut events.flicks,
 		&events.freed_atoms,
 		&recording.clients,
+		&mut recording.written,
+		&mut out,
+	);
+	sound::encode(
+		&mut events.sounds,
+		&events.freed_atoms,
 		&mut recording.written,
 		&mut out,
 	);

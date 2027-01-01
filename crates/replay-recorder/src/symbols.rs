@@ -141,6 +141,7 @@ pub struct Symbols {
 	pub image_delete: usize,
 	pub client_set_insert: usize,
 	pub client_set_erase: usize,
+	pub send_message_to_client: usize,
 	pub map_changed_cells: usize,
 	pub map_changed_cells_count: usize,
 	pub cell_image_tracking_buckets: usize,
@@ -250,6 +251,7 @@ pub fn init() -> Result<(), String> {
 		image_delete: addresses["image_delete"],
 		client_set_insert,
 		client_set_erase,
+		send_message_to_client: resolve_send_message_to_client(&module)?,
 		map_changed_cells: addresses["map_changed_cells"],
 		map_changed_cells_count: addresses["map_changed_cells_count"],
 		cell_image_tracking_buckets: addresses["cell_image_tracking_buckets"],
@@ -317,6 +319,20 @@ fn resolve_client_hooks(module: &Module) -> Result<(usize, usize, usize), String
 		.wrapping_add(5)
 		.wrapping_add(rel as isize as usize);
 	Ok((image_notify, set_insert, set_erase))
+}
+
+/// 516.1687 and 516.1694 signature for the per-client send every sound goes
+/// out through. It must match once in the binary.
+fn resolve_send_message_to_client(module: &Module) -> Result<usize, String> {
+	#[cfg(target_os = "windows")]
+	const SEND_MESSAGE_TO_CLIENT: &str = "55 8B EC FF 75 08 E8 ?? ?? ?? ?? 83 C4 04 85 C0 74 29 \
+	                                      0F B6 0D ?? ?? ?? ?? 66 3B 88 28 04 00 00 74 19 FF 75 \
+	                                      08 66 89 88 28 04 00 00 68 ?? ?? ?? ?? E8";
+	#[cfg(not(target_os = "windows"))]
+	const SEND_MESSAGE_TO_CLIENT: &str = "56 53 83 EC 10 0F B7 5C 24 1C 53 E8 ?? ?? ?? ?? 83 C4 \
+	                                      10 85 C0 74 31 0F B6 35 ?? ?? ?? ?? 0F B7 88 00 04 00 \
+	                                      00 39 CE 74 1F 66 89 B0 00 04 00 00 83 C4 04 89 DA B8";
+	unique_sig(module, SEND_MESSAGE_TO_CLIENT, "send_message_to_client")
 }
 
 fn unique_sig(module: &Module, mask: &str, name: &'static str) -> Result<usize, String> {

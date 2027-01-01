@@ -20,6 +20,7 @@ unsafe extern "C" {
 	static mut replay_recorder_image_delete_original: *const c_void;
 	static mut replay_recorder_client_set_insert_original: *const c_void;
 	static mut replay_recorder_client_set_erase_original: *const c_void;
+	static mut replay_recorder_client_send_original: *const c_void;
 	static replay_recorder_appearance_slot_free_hook: *const c_void;
 	static replay_recorder_turf_set_appearance_hook: *const c_void;
 	static replay_recorder_turf_replace_hook: *const c_void;
@@ -36,6 +37,7 @@ unsafe extern "C" {
 	fn replay_recorder_flick_hook();
 	fn replay_recorder_animate_hook();
 	fn replay_recorder_image_notify_hook();
+	fn replay_recorder_client_send_hook();
 }
 
 // Dropping a `RawDetour` disables it, so these live as long as the process.
@@ -132,6 +134,12 @@ pub fn install() -> Result<(), String> {
 			symbols.client_set_erase,
 			unsafe { replay_recorder_client_set_erase_hook } as *const (),
 			&raw mut replay_recorder_client_set_erase_original,
+		),
+		(
+			"send_message_to_client",
+			symbols.send_message_to_client,
+			replay_recorder_client_send_hook as *const (),
+			&raw mut replay_recorder_client_send_original,
 		),
 	];
 	let mut detours = Vec::with_capacity(targets.len());

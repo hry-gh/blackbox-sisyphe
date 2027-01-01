@@ -18,8 +18,9 @@ pub struct Written {
 	/// Resources something named but BYOND would not let us read, for
 	/// `resource::retry`. No id twice.
 	pub unread: Vec<u32>,
-	/// A compiled `.dmi` was written since the tick last took this. Chat and
-	/// the tick's own records both set it, so the tick that carries them knows.
+	/// A compiled `.dmi` or sound file was written since the tick last took
+	/// this. Chat and the tick's own records both set it, so the tick that
+	/// carries them knows.
 	pub compiled_icon: bool,
 }
 

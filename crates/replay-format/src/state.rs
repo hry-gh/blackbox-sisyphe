@@ -341,6 +341,19 @@ impl State {
 					self.mob_names.insert(*mob_slot, name.clone());
 				}
 			}
+			Record::Sound { mob_slot, message } => {
+				if !self.atoms.contains_key(&(AtomKind::Mob, *mob_slot)) {
+					self.error(format!("sound for mob {mob_slot}, never written"));
+				}
+				match message.first_chunk::<4>() {
+					Some(file) => {
+						self.check_resource(u32::from_le_bytes(*file), || {
+							format!("a sound for mob {mob_slot}")
+						});
+					}
+					None => self.error(format!("sound for mob {mob_slot} with no file")),
+				}
+			}
 			Record::Resource { id, bytes, .. } => {
 				if ddmi::is_ddmi(bytes) {
 					match ddmi::parse(bytes) {

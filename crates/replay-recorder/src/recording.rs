@@ -45,6 +45,9 @@ pub struct Events {
 	/// Each with how many atom frees had arrived when it was queued, so a free
 	/// that came after it says its target is gone.
 	pub flicks: Vec<(Flick, usize)>,
+	/// Mob slot, message body and atom frees so far, for each sound a client
+	/// was sent since the last tick.
+	pub sounds: Vec<(u32, Vec<u8>, usize)>,
 	/// Mob slot, name and atom frees so far, for each name DM gave a mob since
 	/// the last tick, in call order. A free after one says the mob it named is
 	/// gone, or the slot holds a new one that never got this name.
@@ -73,6 +76,7 @@ impl Events {
 			freed_atoms,
 			queued,
 			flicks,
+			sounds,
 			mob_names,
 			animated,
 			changed_cells,
@@ -84,6 +88,7 @@ impl Events {
 		freed_atoms.clear();
 		queued.clear();
 		flicks.clear();
+		sounds.clear();
 		mob_names.clear();
 		animated.clear();
 		changed_cells.clear();
@@ -98,6 +103,7 @@ pub static EVENTS: GameThreadOnly<RefCell<Events>> = GameThreadOnly(RefCell::new
 	freed_atoms: Vec::new(),
 	queued: Vec::new(),
 	flicks: Vec::new(),
+	sounds: Vec::new(),
 	mob_names: Vec::new(),
 	animated: Vec::new(),
 	changed_cells: Vec::new(),

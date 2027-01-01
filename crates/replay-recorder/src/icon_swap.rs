@@ -1,9 +1,9 @@
-//! The writer thread's half of the icon pack: each compiled `.dmi` the pack
-//! already holds becomes a pointer into it, and the ones it does not hold stay
-//! inside the round and go to the pack worker.
+//! The writer thread's half of the icon pack: each compiled `.dmi` or sound
+//! file the pack already holds becomes a pointer into it, and the ones it does
+//! not hold stay inside the round and go to the pack worker.
 
 use crate::pack_worker::{INLINE, Link, STORED};
-use replay_format::{RESOURCE_DMI, Record, pack};
+use replay_format::{RESOURCE_DMI, RESOURCE_SOUND, Record, pack};
 use std::sync::atomic::Ordering;
 
 /// `record`, or the StoredResource that stands in for it. Call
@@ -12,7 +12,7 @@ pub fn swap(record: Record, compiled: u32, link: &mut Link) -> Record {
 	let Record::Resource { id, kind, bytes } = record else {
 		return record;
 	};
-	if kind != RESOURCE_DMI || id >= compiled {
+	if !matches!(kind, RESOURCE_DMI | RESOURCE_SOUND) || id >= compiled {
 		return Record::Resource { id, kind, bytes };
 	}
 	let hash = pack::hash(&bytes);

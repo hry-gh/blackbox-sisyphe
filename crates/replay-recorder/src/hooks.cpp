@@ -37,6 +37,7 @@ extern "C" {
 	void *replay_recorder_image_delete_original = nullptr;
 	void *replay_recorder_client_set_insert_original = nullptr;
 	void *replay_recorder_client_set_erase_original = nullptr;
+	void *replay_recorder_client_send_original = nullptr;
 
 	void replay_recorder_tick(uint32_t thread_id);
 	void replay_recorder_note_turf(uint32_t cell, uint32_t thread_id);
@@ -46,6 +47,7 @@ extern "C" {
 	void replay_recorder_note_image_dirty(uint32_t id, uint32_t thread_id);
 	void replay_recorder_note_image_free(uint32_t id, uint32_t thread_id);
 	void replay_recorder_note_container_dirty(uintptr_t container, uint32_t thread_id);
+	void replay_recorder_note_client_send(uint32_t client, uint32_t thread_id);
 
 	uint32_t replay_recorder_thread_id() {
 #ifdef _WIN32
@@ -114,6 +116,18 @@ extern "C" bool replay_recorder_flick_hook(uint32_t icon_tag, uint32_t icon_data
 	bool sent = reinterpret_cast<FlickFn>(replay_recorder_flick_original)(icon_tag, icon_data, target_tag, target_data);
 	if (sent)
 		replay_recorder_note_flick(replay_recorder_thread_id());
+	return sent;
+}
+
+// send_message_to_client: cdecl (u16 client id, pushed as a dword) on both
+// platforms. It sends broadcast_message to that client and returns 1, or
+// returns 0 with its low byte clear when the client already has this message
+// or has sound turned off. Reports after the original, only what was sent.
+using ClientSendFn = uint32_t (*)(uint32_t);
+extern "C" uint32_t replay_recorder_client_send_hook(uint32_t client) {
+	uint32_t sent = reinterpret_cast<ClientSendFn>(replay_recorder_client_send_original)(client);
+	if (sent & 0xFF)
+		replay_recorder_note_client_send(client & 0xFFFF, replay_recorder_thread_id());
 	return sent;
 }
 

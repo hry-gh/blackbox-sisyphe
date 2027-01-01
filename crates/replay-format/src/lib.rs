@@ -36,14 +36,16 @@ pub const MAGIC: [u8; 8] = *b"byondrpl";
 /// icons out of; a v6 file always has room for the pack's name and stays v6.
 /// v7 adds the MobName record. v8 adds the TurfArea and AreaAppearance records,
 /// streams zstd frames across pieces (`chunk`) and writes records against
-/// what came earlier in their frame (`codec`).
+/// what came earlier in their frame (`codec`). v9 adds the Sound record.
 ///
 /// `Record::encode` and `Record::decode_all` at this version are the layout
 /// the recorder's game thread hands its writer, never what a v8 file holds.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 /// BYOND's "no id" for strings, appearances and resources.
 pub const NONE: u32 = 0xFFFF;
 
+/// A Resource record's `kind` for a sound file: `.ogg`, `.wav` or `.mp3`.
+pub const RESOURCE_SOUND: u8 = 2;
 /// A Resource record's `kind` for a whole `.dmi`.
 pub const RESOURCE_DMI: u8 = 3;
 /// A Resource record's `kind` for a font file.
@@ -121,6 +123,8 @@ pub fn particle_icons(bytes: &[u8]) -> Vec<u32> {
 		.collect()
 }
 
+/// The one bit left in a v8 piece's tag table.
+const TAG_SOUND: u8 = 0;
 const TAG_TICK: u8 = 1;
 const TAG_MAP_SIZE: u8 = 2;
 const TAG_STRING: u8 = 3;
@@ -576,6 +580,13 @@ pub enum Record {
 		mob_slot: u32,
 		name: Vec<u8>,
 	},
+	/// A sound BYOND sent the client on that mob: the body of its type-109
+	/// message, which starts with the sound file's resource id as a `u32`.
+	/// The rest is as BYOND's client reads it (`replay-recorder/src/sound.rs`).
+	Sound {
+		mob_slot: u32,
+		message: Vec<u8>,
+	},
 	/// An obj's or mob's `particles` now: `set` is the `/particles` datum's id,
 	/// and `bytes` its settings exactly as BYOND sends them to a client (read
 	/// with `particle_parts`). `NONE` with no bytes means it has none any more.
@@ -823,6 +834,11 @@ impl Record {
 				out.push(TAG_MOB_NAME);
 				out.extend(mob_slot.to_le_bytes());
 				put_bytes16(out, name);
+			}
+			Self::Sound { mob_slot, message } => {
+				out.push(TAG_SOUND);
+				out.extend(mob_slot.to_le_bytes());
+				put_bytes32(out, message);
 			}
 			Self::Particles { owner, set, bytes } => {
 				Self::encode_particles(*owner, *set, bytes, out)
@@ -1162,6 +1178,10 @@ impl Record {
 			TAG_MOB_NAME => Self::MobName {
 				mob_slot: input.u32()?,
 				name: input.bytes16()?.to_vec(),
+			},
+			TAG_SOUND => Self::Sound {
+				mob_slot: input.u32()?,
+				message: input.bytes32()?.to_vec(),
 			},
 			TAG_PARTICLES => Self::Particles {
 				owner: Ref::decode(input)?,
@@ -1791,6 +1811,10 @@ mod tests {
 			Record::MobName {
 				mob_slot: 18,
 				name: Vec::new(),
+			},
+			Record::Sound {
+				mob_slot: 18,
+				message: vec![0x2A, 0x01, 0, 0, 0, 0, 5, 0x64, 0, 0x02],
 			},
 			Record::TurfArea {
 				cell: 780_299,

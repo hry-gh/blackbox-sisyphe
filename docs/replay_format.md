@@ -1,4 +1,4 @@
-# Replay file, v4 to v8
+# Replay file, v4 to v9
 
 The file `crates/replay-recorder` writes: what the map looked like every tick.
 `crates/replay-format` is the one implementation of it, used by the recorder to
@@ -8,9 +8,9 @@ This file is the contract. Change it and `crates/replay-format` together.
 
 The recorder runs on a live server, so its recordings have to outlive layout
 changes. A layout change bumps the version, and the reader keeps reading every
-older version a deployed recorder wrote. The recorder writes v8, and `replay-dump
-repack` writes any version as v8, with `--share-icons` moving its compiled icons
-into an icon pack. The reader takes v1 to v8 and refuses anything else. The
+older version a deployed recorder wrote. The recorder writes v9, and `replay-dump
+repack` writes any version as v9, with `--share-icons` moving its compiled icons
+into an icon pack. The reader takes v1 to v9 and refuses anything else. The
 versions differ only here:
 
 - **v1** (the recorder at `e5e8450f`, the first one deployed): a Chat record
@@ -37,6 +37,9 @@ versions differ only here:
 	§ "v8 records" says, many of them against what came earlier in their frame.
 	An Atom no longer holds BYOND's change counter. A v8 file written before
 	2026-12-06 (TurfArea and AreaAppearance only, never deployed) does not read.
+- **v9**: a Sound record (tag 0) exists, and the icon pack can hold compiled
+	sound files (type 2) as well as `.dmi` files. A v1 to v8 file never holds
+	either. Every other byte is laid out as in v8.
 
 Recordings made with this tree between `c5d57fae` and the bump to v2 say v1
 but carry a picture list, so they do not read. Only local test recordings were
@@ -133,6 +136,7 @@ piece holds the same records written as § "v8 records" says.
 
 | Tag | Record | Fields |
 |---|---|---|
+| 0 | Sound | v9. `u32 mob_slot`, `u32 len`, the message bytes: a sound BYOND sent the client on that mob ([Sound](#sound)) |
 | 1 | Tick | `u32 seq`, `u64 unix_ns`, `f32 world_time`. Starts a tick. `seq` counts from 1. `world_time` is `world.time` in deciseconds, read in `send_maps`, so the same value DM saw during the tick. An Atom's `appearance_time` is on this clock, so a reader turns it into wall time through the ticks' `world_time` and `unix_ns` |
 | 2 | MapSize | `u16 maxx, maxy, maxz`. Written in the first tick and whenever the size changes. Every cell gets a Turf record in the same tick, and from v8 a TurfArea record |
 | 3 | String | `u32 id`, `u32 len`, bytes. Not assumed to be UTF-8 |
@@ -239,6 +243,23 @@ The state plays once from the tick's time, then the target shows its own
 appearance again. An `/icon` datum passed to `flick()` arrives as a resource
 the game made at run time, with its Resource record before the Flick.
 
+### Sound
+
+A sound BYOND sent one client, in the tick it was sent in, after the tick's
+AtomGone and Atom records. `client << sound(...)` sends at once rather than
+with the map, so each client that heard a sound has its own record, holding
+the bytes of BYOND's type-109 message to it. The position, volume and
+everything else in it are the ones the game worked out for that listener: the
+recorder does not read them, only copies them. A client with sound turned off
+is sent nothing, so it gets no record. AtomGone of the mob before the Sound
+in the same tick drops it.
+
+The message starts with the sound file's resource id as a `u32`, `0xFFFF` for
+none, with its Resource or StoredResource record before the Sound. Then `u8
+repeat`, `u8 wait`, `u8 channel`, `u16`, and a `u8` flags byte saying which of
+the rest follow, as BYOND's own client reads them (its `client_sound_parse`).
+`crates/replay-recorder/src/sound.rs` has the recorder's side.
+
 ### Animation
 
 A target's whole `animate()` chain, oldest step first, written whenever it
@@ -290,11 +311,13 @@ An icon the set names (its `icon` var) gets a Resource record before it.
 ### Resource
 
 A resource file, written the first time an Appearance (its `icon`, a filter's,
-or one in its maptext), a Flick or another Resource names it; fonts are the
+or one in its maptext), a Flick, a Sound or another Resource names it; fonts are the
 exception below. This covers the files compiled into the world and the ones
 the game made at run time. Its bytes are copied as BYOND
 stores them, from `<world>.rsc` or `<world>.dyn.rsc`:
 
+- **type 2**: a sound file, `.ogg`, `.wav` or `.mp3`, as the world was built
+  with it. A Sound names it.
 - **type 3**: a whole `.dmi`. A compiled one is the file as the world was built
   with it. A run-time one comes from `fcopy_rsc()` of a file, or an icon a
   library such as rust-g wrote. A PNG with no DMI text in it is one unnamed
@@ -309,8 +332,6 @@ stores them, from `<world>.rsc` or `<world>.dyn.rsc`:
   first tick, whether or not anything names it: maptext draws with them by
   family name, so no Appearance points at one. Same type on Windows and Linux.
 - Anything else arrives with its own type, and the viewer draws none of it.
-  Sounds, the other big kind of file in a `.rsc`, are never named by an
-  Appearance or a Flick, so none are written.
 
 A maptext string can name icons too: `\icon[x]` reaches the string as
 `<IMG CLASS=icon SRC=[0xc000NNN]>`, a resource by id in the low 24 bits, and
@@ -344,7 +365,8 @@ The pack is a file in the recording's own folder, named in the header:
 A recorder given an `icon_pack` writes StoredResource records itself
 ([Recording into the icon pack](../crates/replay-recorder/README.md#recording-into-the-icon-pack)). Such a file names the pack from
 its first byte, and holds both kinds: a compiled `.dmi` the pack did not hold yet stays a Resource
-record, so a reader takes each record as it comes.
+record, so a reader takes each record as it comes. From v9 a recorder puts compiled sound files
+(type 2) in the pack the same way; `repack --share-icons` still moves only `.dmi` files.
 
 Entries are only ever appended, and the same bytes go in once. A writer appends only while it holds
 the pack's lock and syncs before any recording points at the new bytes. A pack that ends in half
@@ -573,7 +595,7 @@ a list of refs a `var` count, then the refs.
 |---|---|---|
 | count | `var` | Records in the piece as written, a run of Releases counting once |
 | tags | `count` bytes | Each record's tag, in order |
-| present | `var` | Bit `n` set: tag `n` has bodies here |
+| present | `var` | Bit `n` set: tag `n` has bodies here. Tags run 0 to 31, so every bit is in use from v9 |
 | lengths | `var` per set bit, lowest first | Bytes of that tag's bodies |
 | bodies | | Each present tag's bodies, lowest tag first |
 
