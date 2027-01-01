@@ -51,6 +51,25 @@ fn entities(text: &str) -> String {
 			"quot" => Some('"'),
 			"apos" => Some('\''),
 			"nbsp" => Some('\u{a0}'),
+			"zwsp" => Some('\u{200b}'),
+			"zwnj" => Some('\u{200c}'),
+			"zwj" => Some('\u{200d}'),
+			"ensp" => Some('\u{2002}'),
+			"emsp" => Some('\u{2003}'),
+			"thinsp" => Some('\u{2009}'),
+			"shy" => Some('\u{ad}'),
+			"ndash" => Some('\u{2013}'),
+			"mdash" => Some('\u{2014}'),
+			"hellip" => Some('\u{2026}'),
+			"bull" => Some('\u{2022}'),
+			"middot" => Some('\u{b7}'),
+			"deg" => Some('\u{b0}'),
+			"times" => Some('\u{d7}'),
+			"copy" => Some('\u{a9}'),
+			"reg" => Some('\u{ae}'),
+			"trade" => Some('\u{2122}'),
+			"laquo" => Some('\u{ab}'),
+			"raquo" => Some('\u{bb}'),
 			n => n
 				.strip_prefix("#x")
 				.map_or_else(
@@ -350,6 +369,14 @@ mod tests {
 		assert!(matches!(&items[3], Item::Text(t, s) if t == "x" && s.color == [255, 0, 0, 255]));
 		assert!(
 			matches!(&items[4], Item::Image { src, state, .. } if src == "[0xc000ed2]" && state == "RMB")
+		);
+	}
+
+	#[test]
+	fn byond_entities() {
+		assert_eq!(
+			entities("&zwsp;whimpers&hellip; &bogus; &#8203;"),
+			"\u{200b}whimpers\u{2026} &bogus; \u{200b}"
 		);
 	}
 }
