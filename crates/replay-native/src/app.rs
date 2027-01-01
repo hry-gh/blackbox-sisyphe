@@ -83,6 +83,8 @@ const AUTH_STORAGE: &str = "replay-http-auth";
 const PLAYERS_STORAGE: &str = "replay-show-players";
 /// "lock fit" and "pixel perfect", as two characters of 0 and 1.
 const ZOOM_STORAGE: &str = "replay-zoom-modes";
+/// Where the viewer's source is, as MPL 2.0 asks a copy of the program to say.
+const SOURCE_URL: &str = "https://github.com/hry-gh/blackbox-sisyphe";
 /// The sound volume from 0 to 1, then ",1" when muted.
 const SOUND_STORAGE: &str = "replay-sound";
 const MAX_SOUND_SPEED: f32 = 2.0;
@@ -2741,6 +2743,16 @@ impl App {
 			for note in &self.notes {
 				ui.label(note);
 			}
+			ui.separator();
+			ui.horizontal(|ui| {
+				let link = |label, url| {
+					egui::Hyperlink::from_label_and_url(label, url).open_in_new_tab(true)
+				};
+				ui.add(link("Source code", SOURCE_URL));
+				// beside the page, put there by the Pages build
+				#[cfg(target_arch = "wasm32")]
+				ui.add(link("Licenses", "THIRD-PARTY-LICENSES.txt"));
+			});
 		});
 		self.show_stats = open;
 	}
