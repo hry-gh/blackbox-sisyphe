@@ -45,11 +45,11 @@ mod pack_url;
 mod particles;
 mod planecube;
 mod profile;
+#[cfg(any(target_arch = "wasm32", test))]
+mod reverb;
 #[allow(dead_code)]
 mod sheets;
 mod sight;
-#[cfg(any(target_arch = "wasm32", test))]
-mod reverb;
 mod sound;
 mod source;
 mod stats;
@@ -94,7 +94,7 @@ pub struct Args {
 	/// The level, from 0.
 	#[arg(long, default_value_t = 0)]
 	pub z: u32,
-	/// The ckey to follow.
+	/// The ckey to follow or its alias
 	#[arg(long)]
 	pub follow: Option<String>,
 	/// A server that opens a hidden-ckey recording's aliases with the key it

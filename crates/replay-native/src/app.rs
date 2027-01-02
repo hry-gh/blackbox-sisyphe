@@ -413,6 +413,8 @@ struct App {
 	pick_box: [f32; 4],
 	/// The player's mob under the cursor, and its ckey.
 	hovered: Option<(u32, String)>,
+	/// `--follow` until a client matches it: an alias, or the ckey an alias opens to.
+	follow_wanted: Option<String>,
 	/// The follow menu's search text while the menu is open.
 	follow_search: Option<String>,
 	/// The players sidebar's search text.
@@ -580,7 +582,7 @@ impl App {
 				z: args.z,
 				zoom: args.zoom.unwrap_or(1.0),
 				zoomed: args.zoom.is_some(),
-				follow: args.follow.clone(),
+				follow: None,
 			},
 			icons: Icons::start(move || icon_wake(), !args.no_cache),
 			atlas: Atlas::default(),
@@ -617,6 +619,7 @@ impl App {
 			picks: Vec::new(),
 			pick_box: [0.0; 4],
 			hovered: None,
+			follow_wanted: args.follow.clone(),
 			follow_search: None,
 			players_search: String::new(),
 			show_game_names: false,
@@ -1784,6 +1787,29 @@ impl App {
 		}
 	}
 
+	fn resolve_follow(&mut self) {
+		if self.cam.follow.is_some() {
+			self.follow_wanted = None;
+		}
+		let (Some(wanted), Some(shown)) = (&self.follow_wanted, &self.shown) else {
+			return;
+		};
+		let clients = &shown.world.clients;
+		let found = clients
+			.iter()
+			.find(|client| client.ckey == *wanted)
+			.or_else(|| {
+				clients
+					.iter()
+					.find(|client| self.aliases.label(&client.ckey).eq_ignore_ascii_case(wanted))
+			})
+			.map(|client| client.ckey.clone());
+		if found.is_some() || self.aliases.settled() {
+			self.cam.follow = found;
+			self.follow_wanted = None;
+		}
+	}
+
 	/// With the free camera, plays the nearest player's sounds, shifted to be
 	/// heard from the middle of the screen.
 	fn hear(&mut self) {
@@ -2857,6 +2883,7 @@ impl eframe::App for App {
 				self.player.playing = false;
 			}
 		}
+		self.resolve_follow();
 		self.hear();
 		self.check_neko(ctx);
 		self.neko.update(

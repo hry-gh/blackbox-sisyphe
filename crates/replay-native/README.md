@@ -451,6 +451,8 @@ pins, and clears `RUSTFLAGS`, which would replace `.cargo/config.toml`'s
   command line's does.
   `?replay=` plays while it downloads, and `?browse=` opens the round browser at
   that directory URL (From a URL, above).
+  `?follow=` takes an alias or, with `?unseal=`, the real ckey, followed once the
+  server opens its alias.
 - **Workers:** the replay and icon workers run in Web Workers here, each with
   memory of its own, so the page, the replay worker and the icon worker each
   get the 4 GiB a WebAssembly memory can hold. Each opened file gets a new

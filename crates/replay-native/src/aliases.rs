@@ -128,7 +128,10 @@ async fn post_wasm(url: &str, body: &str) -> Option<String> {
 	if !response.ok() {
 		return None;
 	}
-	JsFuture::from(response.text().ok()?).await.ok()?.as_string()
+	JsFuture::from(response.text().ok()?)
+		.await
+		.ok()?
+		.as_string()
 }
 
 /// None unless `key` opens every pair, same rule as the browser viewer's
@@ -203,6 +206,15 @@ impl Aliases {
 				.iter()
 				.all(|(alias, _)| opened.contains_key(&*String::from_utf8_lossy(alias)))
 		})
+	}
+
+	pub fn settled(&self) -> bool {
+		!self.names.is_empty()
+			|| (!self.pairs.is_empty() && self.all_unsealed())
+			|| self
+				.unsealer
+				.as_ref()
+				.is_none_or(|unsealer| unsealer.failed.load(Ordering::Relaxed))
 	}
 
 	/// The key box, drawn only while there are aliases nothing has opened.
